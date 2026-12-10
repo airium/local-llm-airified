@@ -6,7 +6,8 @@ import threading
 import time
 import unittest
 
-SOURCE=Path(__file__).resolve().parents[1]/'vendor/strata/serve/persistent_prefix.py'
+_RAW=Path(__file__).resolve().parents[1]/'vendor/strata'
+SOURCE=(_RAW/'terminal' if (_RAW/'terminal/serve/persistent_prefix.py').is_file() else _RAW)/'serve/persistent_prefix.py'
 spec=importlib.util.spec_from_file_location('persistent_prefix_under_test',SOURCE);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 class Refused(Exception):
@@ -66,6 +67,7 @@ class PrefixCache(unittest.TestCase):
             a=self.cache(root);self.save(a,Engine(),list(range(12)))
             other=self.cache(root,key='b'*64);e=Engine();other.before(e,list(range(12)),{});self.assertFalse(e.calls)
             split=self.cache(root);split.bind_layout('0:25,25:48');e=Engine();split.before(e,list(range(12)),{});self.assertFalse(e.calls)
+            tp2=self.cache(root);tp2.bind_layout('tp2:0:48,0:48');e=Engine();tp2.before(e,list(range(12)),{});self.assertFalse(e.calls)
 
     def test_namespace_changes_with_build_model_and_precision(self):
         with tempfile.TemporaryDirectory() as root:

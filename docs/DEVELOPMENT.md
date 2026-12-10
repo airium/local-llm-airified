@@ -5,11 +5,24 @@ deployment. Deployment itself is in the [README](../README.md).
 
 ## Repository model
 
-- `vendor/strata/` and `vendor/llama.cpp/` are pinned submodules. Do not advance them automatically
-  (`git submodule update --init --recursive`, never `--remote`).
+- `vendor/strata/` is an ignored Git checkout pinned by `upstream.json` (Strata `0.1.78` vendors
+  its own ggml runtime under `engine/third_party/strata-ggml` and its own vision tower under
+  `terminal/tools/vision/own`, so no external `llama.cpp` checkout is needed).
+  `python3 tools/setup_sources.py` creates a shallow detached clone. To share Git objects with an
+  existing local clone, create a detached worktree instead:
+
+  ```bash
+  python3 tools/setup_sources.py --strata-from ../strata
+  ```
+
+  The local clone must already contain its pin. Setup does not fetch into local clones or switch
+  existing checkouts.
+- Upstream separates C++/CUDA engine sources under `vendor/strata/engine/` and the Python server,
+  packing tools and vision reader under `vendor/strata/terminal/`; `tools/source_config.py`
+  resolves both via `--engine` and `--terminal`.
 - Local engine changes are patch files in `patches/`, applied in the order `upstream.json` lists, on
   top of its exact `revision`. [patches/README.md](../patches/README.md) describes each one.
-- `build.sh` verifies the revisions and applies only the declared series. Conflicting or undeclared
+- `build.sh` verifies the revision and applies only the declared series. Conflicting or undeclared
   edits are preserved and reported, never reset. `build/sm75/BUILD.json` records source, patch and
   payload hashes.
 - Upstream's own agent instructions remain in `vendor/strata/AGENTS.md`.
@@ -34,7 +47,7 @@ benchmark evidence.
 ## Worktree experiments
 
 Keep a clean upstream clone as the base for linked experiment worktrees; leave the deployment
-submodule pinned while they run. Reuse the guarded build recipe with explicit inputs:
+checkout pinned while they run. Reuse the guarded build recipe with explicit inputs:
 
 ```bash
 UPSTREAM_MANIFEST=/path/to/experiment/upstream.json \
@@ -43,7 +56,7 @@ BUILD_DIR=/path/to/experiment/build \
 bash build.sh
 ```
 
-Extra engine CMake options (for example a build-time feature such as `-DSTRATA_MMQ_TAB=ON`) go in
+Extra engine CMake options (for example a build-time flag such as `-DSTRATA_KEEP_SYMBOLS=ON`) go in
 `CMAKE_EXTRA_ARGS`, whitespace-separated, together with a separate `BUILD_DIR`.
 
 The manifest must declare that exact revision and patch series. Manifest paths are relative to this

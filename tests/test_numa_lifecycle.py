@@ -13,7 +13,8 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "vendor/strata"
+_RAW = ROOT / "vendor/strata"
+SOURCE = _RAW / "terminal" if (_RAW / "terminal/serve/numa_lifecycle.py").is_file() else _RAW
 FILE = SOURCE / "serve/numa_lifecycle.py"
 spec = importlib.util.spec_from_file_location("numa_policy_test", FILE)
 policy = importlib.util.module_from_spec(spec); spec.loader.exec_module(policy)

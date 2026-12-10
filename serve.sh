@@ -38,7 +38,7 @@ resolved="${RUNTIME_DIR}/resolved.json"
 mv -- "${resolved}.tmp" "$resolved"
 export LD_LIBRARY_PATH=${ENGINE_LIBRARY_PATH:-"${ROOT}/build/sm75"}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
-SOURCE=$("$PYTHON_BIN" "${ROOT}/tools/source_config.py")
+SOURCE=$("$PYTHON_BIN" "${ROOT}/tools/source_config.py" --terminal)
 cd -- "$SOURCE"
 exec "$PYTHON_BIN" -m serve.server --engine strata --config "$resolved" \
   --host "${HOST:-127.0.0.1}" --port "${PORT:-3893}" --offline --no-fit-max-tokens "$@"

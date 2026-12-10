@@ -1,7 +1,7 @@
-diff --git a/serve/lifeline.py b/serve/lifeline.py
-index 9d7af180..e156d55c 100644
---- a/serve/lifeline.py
-+++ b/serve/lifeline.py
+diff --git a/terminal/serve/lifeline.py b/terminal/serve/lifeline.py
+index 02515aa09..a1b1ba33f 100644
+--- a/terminal/serve/lifeline.py
++++ b/terminal/serve/lifeline.py
 @@ -252,6 +252,9 @@ atexit.register(end_children)
  
  def _after_exit(child: subprocess.Popen, token: str | None) -> None:
@@ -37,12 +37,12 @@ index 9d7af180..e156d55c 100644
          _watch(child)
      if isinstance(child, _REAL_POPEN):
          with _children_lock:
-diff --git a/serve/numa_lifecycle.py b/serve/numa_lifecycle.py
+diff --git a/terminal/serve/numa_lifecycle.py b/terminal/serve/numa_lifecycle.py
 new file mode 100644
-index 00000000..aa5324e5
+index 000000000..78d3af2ca
 --- /dev/null
-+++ b/serve/numa_lifecycle.py
-@@ -0,0 +1,412 @@
++++ b/terminal/serve/numa_lifecycle.py
+@@ -0,0 +1,409 @@
 +"""Linux EPYC/NPS4 launch policy and an owned-PID numad lease.
 +
 +The wrapper enables this only for a verified topology/build. The native engine
@@ -66,10 +66,7 @@ index 00000000..aa5324e5
 +
 +GUARD = "AIRIFIED_NPS4_GUARD"
 +STATE_DIR = "AIRIFIED_NPS4_STATE_DIR"
-+REQUIRED_PATCHES = {
-+    "nps4-expert-row-placement.patch", "plan-nps4-pool-before-arena.patch",
-+    "nps4-mapped-arena-guard-and-contracts.patch",
-+}
++REQUIRED_PATCHES = {"nps4-expert-row-placement.patch"}
 +TERMINAL = {"removed", "daemon-absent", "daemon-replaced", "pid-reused", "failed"}
 +
 +
@@ -455,3 +452,21 @@ index 00000000..aa5324e5
 +    if len(sys.argv) >= 5 and sys.argv[1] == "--bootstrap":
 +        raise SystemExit(bootstrap(int(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4:]))
 +    raise SystemExit("internal Strata engine lifecycle helper")
+diff --git a/terminal/serve/server_parts/engines.py b/terminal/serve/server_parts/engines.py
+index 786a9a3a2..cd9c40977 100644
+--- a/terminal/serve/server_parts/engines.py
++++ b/terminal/serve/server_parts/engines.py
+@@ -790,8 +790,11 @@ def layer_split_value(cfg: dict) -> str:
+ 
+ def layer_split_of(cfg: dict) -> bool:
+     """Several GPUs in the config are a layer split, unless the args put the later card(s) to another use: with
+-    --peer-device the second card is an expert-cache tier, and the engine refuses that beside --layer-split (#665)."""
+-    return len(gpu_list(cfg)) > 1 and "--peer-device" not in cfg["args"]
++    --peer-device the second card is an expert-cache tier, or with --tp > 1 the cards run tensor-parallel; the
++    engine refuses either beside --layer-split (#665)."""
++    args = cfg.get("args", ())
++    tp_on = "--tp" in args and args.index("--tp") + 1 < len(args) and str(args[args.index("--tp") + 1]) not in ("", "0", "1")
++    return len(gpu_list(cfg)) > 1 and "--peer-device" not in args and not tp_on
+ 
+ 
+ def own_path_context_warning(cfg: dict, args: list, vram_mib: float | None) -> str | None:

@@ -4,8 +4,10 @@ Portable rules for this repository. Host-specific deployment preferences belong 
 operator's own workspace instructions (for example a parent directory's `AGENTS.md`).
 
 - Keep upstream in pinned `vendor/strata`; local engine changes are reviewed patch
-  files listed in `upstream.json`, not commits in the vendor history. The pinned
-  llama.cpp/ggml dependency is `vendor/llama.cpp`.
+  files listed in `upstream.json`, not commits in the vendor history. Prepare
+  `vendor/strata` via `tools/setup_sources.py` as a shallow detached clone or linked
+  worktree; keep the pin in `upstream.json` only (Strata 0.1.78 vendors its own ggml
+  and vision tower, so no external `llama.cpp` checkout is required).
 - Build and patch helpers must reject unexpected revisions or conflicts without
   resetting, cleaning or staging unrelated vendor edits. Preserve explicit host
   overrides, checkpoints and caches. Refresh stale generated CMake paths after moves.
@@ -26,14 +28,15 @@ operator's own workspace instructions (for example a parent directory's `AGENTS.
   before exec, cgroup-bounded eligibility and identity-checked exit cleanup together.
   Do not exclude the API/vision processes or change daemon-wide policy. Other
   topologies keep their existing route; `CPU_NUMA_POLICY=off` disables automation.
-- Persistent prefixes use the native versioned session codec, including every
-  stage's recurrent/indexer state and DFlash lineage. Keep payloads outside source.
+- Persistent prefixes use the native version-2 session codec, covering every TP2
+  rank or layer-split stage's KV, recurrent/indexer state (with canonical moving
+  spare rows) and DFlash2 ring lineage. Keep payloads outside source.
   File creation/restore alone is not a hit: verify native reused/read counts across
   fresh processes. Preserve request opt-out and build/layout isolation. Finalize
   snapshots only after native DONE, including when HTTP closes at EOS.
 - Keep vision-reader placement explicit and separate from the text GPU pair. A
   shared GPU reader must load and warm up before auto-sizing the expert cache;
-  do not assume layer-split caches support dynamic VRAM lending. Preserve image
+  do not assume multi-GPU caches support dynamic VRAM lending. Preserve image
   content-key matching. Automatic disk snapshots remain text-only until image
   identity and encoder compatibility are qualified for restart reuse.
 - Do not promote an experimental arithmetic path solely on speed. Separate
@@ -45,6 +48,8 @@ operator's own workspace instructions (for example a parent directory's `AGENTS.
 - Native hyper-connection reads must use the checkpoint's own block values and FP32
   activations. Drop BF16 rows only where a native copy exists; any BF16 rebuild must
   reproduce the pack's bytes exactly (gguf-py order, round-to-nearest-even).
-- The fixed 24/24 stage-local profiles are specific to the qualified symmetric GPU
-  pair. Keep the automatic-split profile available; do not silently apply a fixed
-  split to other model geometries or hardware.
+- The NVLink TP2 (`--tp 2`) default profile targets a symmetric, NVLink-connected
+  pair of 22 GiB SM75 cards, and the fixed 24/24 stage-local profiles target
+  symmetric 22 GiB pairs without TP2. Keep the automatic layer-split fallback
+  profile available; do not silently apply `--tp 2` or a fixed split to incompatible
+  model geometries or hardware.

@@ -1,8 +1,8 @@
-diff --git a/include/strata/core/expert_source.hpp b/include/strata/core/expert_source.hpp
-index bf4fcfa7..fe17e98d 100644
---- a/include/strata/core/expert_source.hpp
-+++ b/include/strata/core/expert_source.hpp
-@@ -135,7 +135,7 @@ uint64_t numa_pin_free(uint64_t global_free, const std::vector<uint64_t>& node_f
+diff --git a/engine/include/strata/core/expert_source.hpp b/engine/include/strata/core/expert_source.hpp
+index 6a3ddb166..902e0ff46 100644
+--- a/engine/include/strata/core/expert_source.hpp
++++ b/engine/include/strata/core/expert_source.hpp
+@@ -147,7 +147,7 @@ uint64_t numa_pin_free(uint64_t global_free, const std::vector<uint64_t>& node_f
  /// (first == second). Adjacent roles smaller than a page may give overlapping slice-0 ranges: harmless (same node, the
  /// caller coalesces them).
  std::array<std::pair<uint64_t, uint64_t>, 3> numa_slice_ranges(uint64_t slot_off, const uint64_t role_bytes[3],
@@ -11,10 +11,10 @@ index bf4fcfa7..fe17e98d 100644
  /// The sentence appended to a "not enough RAM" start failure: how much of the RAM is file cache (Cached + Buffers of
  /// `meminfo_text`, mapped pages included) and what to do about it; "" when under 1 GiB of cache (nothing to say).
  std::string page_cache_hint(const std::string& meminfo_text);
-diff --git a/include/strata/core/pinned.hpp b/include/strata/core/pinned.hpp
-index 7e20a357..923cc8d4 100644
---- a/include/strata/core/pinned.hpp
-+++ b/include/strata/core/pinned.hpp
+diff --git a/engine/include/strata/core/pinned.hpp b/engine/include/strata/core/pinned.hpp
+index 6422dadb2..31b8a85ee 100644
+--- a/engine/include/strata/core/pinned.hpp
++++ b/engine/include/strata/core/pinned.hpp
 @@ -16,6 +16,7 @@
  
  #include <atomic>
@@ -23,7 +23,7 @@ index 7e20a357..923cc8d4 100644
  #include <string>
  #include <utility>
  #include <vector>
-@@ -73,6 +74,10 @@ struct PinnedArena {
+@@ -79,6 +80,10 @@ struct PinnedArena {
      /// existing allocation path.  Population/coordination and backing-file lifetime remain the caller's job.
      PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds, uint64_t max_pinned_bytes = 0,
                  const std::string& shared_file = {}, uint64_t shared_pack_hash = 0);
@@ -34,19 +34,20 @@ index 7e20a357..923cc8d4 100644
      /// Pin by need (STRATA_PIN_BY_NEED=1): register only the given byte ranges (offset, length), in the given order
      /// (the caller's priority: the hottest experts the GPU does not hold first), each rounded out to 4 KiB pages and
      /// trimmed against the ranges already registered; stops at the first refusal of the driver (the WDDM budget is
-diff --git a/include/strata/kernels/cpu/numa_pool.hpp b/include/strata/kernels/cpu/numa_pool.hpp
-index 5db33846..176ac7ec 100644
---- a/include/strata/kernels/cpu/numa_pool.hpp
-+++ b/include/strata/kernels/cpu/numa_pool.hpp
+diff --git a/engine/include/strata/kernels/cpu/numa_pool.hpp b/engine/include/strata/kernels/cpu/numa_pool.hpp
+index 5db33846a..87b3c2e0b 100644
+--- a/engine/include/strata/kernels/cpu/numa_pool.hpp
++++ b/engine/include/strata/kernels/cpu/numa_pool.hpp
 @@ -86,17 +86,20 @@ inline NumaPoolPick pick_numa_pool(const char* pool_env, const char* split_env,
  struct NumaSplitDecision {
      bool on = false;
      std::string why;               ///< the reason when off
 -    int nodes[2] = {-1, -1};       ///< the two node ids, ascending
-+    int slices = 2;
-+    int nodes[kMaxNumaSlices] = {-1, -1, -1, -1};       ///< the two node ids, ascending
-     std::vector<int> slice;        ///< each thread's slice (0 or 1)
+-    std::vector<int> slice;        ///< each thread's slice (0 or 1)
 -    int per[2] = {0, 0};           ///< threads per slice
++    int slices = 2;
++    int nodes[kMaxNumaSlices] = {-1, -1, -1, -1};       ///< real node ids, ascending
++    std::vector<int> slice;        ///< each thread's owner index
 +    int per[kMaxNumaSlices] = {};           ///< threads per slice
  };
  
@@ -94,35 +95,75 @@ index 5db33846..176ac7ec 100644
          return d;
      }
      d.on = true;
-diff --git a/include/strata/kernels/cpu/pool.hpp b/include/strata/kernels/cpu/pool.hpp
-index 64c4a6cd..f01725f1 100644
---- a/include/strata/kernels/cpu/pool.hpp
-+++ b/include/strata/kernels/cpu/pool.hpp
-@@ -172,8 +172,9 @@ void restore_thread_affinity(const ThreadAffinity& previous);
+diff --git a/engine/include/strata/kernels/cpu/pool.hpp b/engine/include/strata/kernels/cpu/pool.hpp
+index aa4b49da3..df88ec0d0 100644
+--- a/engine/include/strata/kernels/cpu/pool.hpp
++++ b/engine/include/strata/kernels/cpu/pool.hpp
+@@ -168,13 +168,14 @@ ThreadAffinity pin_current_thread(int core);
+ void restore_thread_affinity(const ThreadAffinity& previous);
+ 
+ /// STRATA_NUMA_SPLIT's decision for a pool (see `ExpertPool`'s NodeSync).  `1` splits on the real NUMA nodes of
+-/// the pinned threads (Linux, exactly 2 nodes); `test` splits by thread index (thread j -> slice j % 2) with no real
+-/// node, for the parity test.
++/// the pinned threads (Linux, exactly 2 nodes); `4` explicitly selects four nodes.
++/// `test` / `test4` split by thread index, with no memory placement, for parity tests.
  struct NumaSplitPlan {
      bool on = false;                  ///< split enabled
      bool test = false;                ///< STRATA_NUMA_SPLIT=test: no real nodes, never places memory
 -    int nodes[2] = {-1, -1};          ///< real node id of slice 0 and 1 (ascending); -1 in test mode
 -    std::vector<int> cores[2];        ///< the cores the pool pinned for each slice (workers + host)
 +    int slices = 2;
-+    int nodes[kMaxNumaSlices] = {-1, -1, -1, -1};          ///< real node id of slice 0 and 1 (ascending); -1 in test mode
++    int nodes[kMaxNumaSlices] = {-1, -1, -1, -1};          ///< real node ids, ascending; -1 in test mode
 +    std::vector<int> cores[kMaxNumaSlices];        ///< the cores the pool pinned for each slice (workers + host)
      std::string why;                  ///< reason when off ("" when on, or when the env var is unset)
  };
  /// The live pool's decision (set by the ExpertPool constructor, reset by its destructor); `on == false` when no
-@@ -401,7 +402,7 @@ private:
+@@ -218,7 +219,7 @@ public:
+     std::string placement_line() const;
+     int plan_cores() const { return plan_cores_; }
+     int plan_logical() const { return plan_logical_; }
+-    /// STRATA_NUMA_SPLIT: 2 when the native row phases are split per NUMA node, 0 when off.
++    /// STRATA_NUMA_SPLIT: 2 or 4 when native row phases are split per NUMA node, 0 when off.
+     int numa_slices() const { return numa_n_; }
+     /// Accumulated drain time of slice `s` over the mode-5/6 phases, ms: publish to the slice's last `done`.
+     double numa_slice_ms(int s) const { return s >= 0 && s < numa_n_ ? slice_ms_[s] : 0.0; }
+@@ -410,8 +411,8 @@ private:
+     const NativeFmt* nfmt_ = nullptr;
+     NativeArithmetic narithmetic_ = NativeArithmetic::Default;
+     std::vector<SplitBufMulti> split_multi_;
+-    // STRATA_NUMA_SPLIT=1 (opt-in, Linux, exactly 2 nodes): in the native row phases (modes 5/6) every expert's rows
+-    // are cut into one slice per NUMA node (slice k = rows [per*k/2, per*(k+1)/2) of the gate/up or down matrix, the
++    // STRATA_NUMA_SPLIT=1/4 (Linux, exactly 2/4 nodes): in native row phases (modes 5/6) every expert's rows
++    // are cut into N slices (slice k = rows [per*k/N, per*(k+1)/N) of the gate/up or down matrix, the
+     // part the resident complement places on node k in step B), and each node's threads claim and count on their own
+     // slice's counters; in every mode they park on their own `parked`.  Off (`numa_n_ == 0`, the decision is final in
+     // the constructor): none of this is touched and the pool is as before.
+@@ -431,18 +432,18 @@ private:
+         alignas(64) int base = 0;   // the slice's first task index in the phase (task ids are global for `diag`)
+         int tasks = 0;              // T: the slice's task count
+         int h = 0;                  // rows of each expert in the slice
+-        int row0 = 0;               // the slice's first matrix row (per*k/2)
++        int row0 = 0;               // the slice's first matrix row (per*k/numa_n_)
+         int64_t rows = 0;           // R = experts * h
+     };
+     // CBA: the NodeSync blocks live wherever `new` puts them (the host's node); per-node pages if the remote home
+     // of a line ever shows up in the counters.
+     std::unique_ptr<NodeSync[]> nsync_;
+-    int numa_n_ = 0;                  // slices (2 when on), 0 = off
++    int numa_n_ = 0;                  // slices (2 or 4 when on), 0 = off
+     std::vector<int> wslice_;         // each worker's slice
      int hslice_ = 0;                  // the host's slice (when it drains)
      std::vector<int> slice_threads_;  // threads draining each slice (the host counted in its own)
      int64_t pub_ns_ = 0;              // the current mode-5/6 phase's publish time (host only)
 -    double slice_ms_[2] = {0.0, 0.0}; // accumulated per-slice drain time (host only)
 +    double slice_ms_[kMaxNumaSlices] = {}; // accumulated per-slice drain time (host only)
-     bool numa_phase() const { return numa_n_ > 0 && mode_ >= 5; }
-     /// The claim of `claim()` on slice `slice`'s head: `base + i`, or -1.
-     int claim_slice(uint32_t epoch, int slice);
-diff --git a/include/strata/kernels/cpu/pool_plan.hpp b/include/strata/kernels/cpu/pool_plan.hpp
-index 743ae9e6..9f53cf3e 100644
---- a/include/strata/kernels/cpu/pool_plan.hpp
-+++ b/include/strata/kernels/cpu/pool_plan.hpp
+     // BW-G, BW-11 option B (STRATA_POOL_DEP, on by default since 0.1.63, =0 turns it off): a native layer call as ONE batch (mode 7) instead of two phases with a barrier between them.  The batch's tasks are the experts' gate/up row
+     // ranges (expert-major), then the experts' down row ranges.  A down task waits only for its own expert's gate/up tasks (counted in gu_left), and the first thread that gets there quantizes that
+     // expert's intermediate (native_quant_h, once: quant 0 -> 1 -> 2); so the workers that finish the gate/up rows early start on the experts that are ready instead of waiting for the slowest
+diff --git a/engine/include/strata/kernels/cpu/pool_plan.hpp b/engine/include/strata/kernels/cpu/pool_plan.hpp
+index 743ae9e63..9f53cf3e8 100644
+--- a/engine/include/strata/kernels/cpu/pool_plan.hpp
++++ b/engine/include/strata/kernels/cpu/pool_plan.hpp
 @@ -26,6 +26,7 @@ namespace strata::kernels::cpu {
  /// The most default workers: past this the layer barrier costs more than the extra cores read (see the header comment).
  /// Measured on 6c/12t (z440), 20c (P2003), 32c/64t (r9700) and 64c (l620): notes-152-users.md.
@@ -131,11 +172,11 @@ index 743ae9e6..9f53cf3e 100644
  /// Cores kept free for the other threads of the engine (copy / IO threads, the GPU driver's, the OS) on a CPU with at
  /// least `kPoolReserveFrom` cores that the pool may use (besides the host's).  Small CPUs keep every core.
  inline constexpr int kPoolReserveFrom = 16;
-diff --git a/src/core/expert_source.cpp b/src/core/expert_source.cpp
-index 5decc0ed..d807cf2c 100644
---- a/src/core/expert_source.cpp
-+++ b/src/core/expert_source.cpp
-@@ -29,6 +29,10 @@
+diff --git a/engine/src/core/expert_source.cpp b/engine/src/core/expert_source.cpp
+index 9431dc180..2f02014a7 100644
+--- a/engine/src/core/expert_source.cpp
++++ b/engine/src/core/expert_source.cpp
+@@ -31,6 +31,10 @@
  #endif
  
  #include <algorithm>
@@ -146,7 +187,7 @@ index 5decc0ed..d807cf2c 100644
  #include <atomic>
  #include <cassert>
  #include <cerrno>
-@@ -179,8 +183,20 @@ uint64_t numa_pin_free(uint64_t global_free, const std::vector<uint64_t>& node_f
+@@ -188,8 +192,20 @@ uint64_t numa_pin_free(uint64_t global_free, const std::vector<uint64_t>& node_f
  }
  
  std::array<std::pair<uint64_t, uint64_t>, 3> numa_slice_ranges(uint64_t slot_off, const uint64_t role_bytes[3],
@@ -169,7 +210,7 @@ index 5decc0ed..d807cf2c 100644
      std::array<std::pair<uint64_t, uint64_t>, 3> out{};
      uint64_t start = slot_off;
      for (int r = 0; r < 3; ++r) {
-@@ -579,10 +595,18 @@ void log_complement_memory(const char* stage, uint64_t requested) {
+@@ -646,10 +662,18 @@ void log_complement_memory(const char* stage, uint64_t requested) {
  /// live pool split on real nodes; then the paced fault loop hands it each step to touch.
  struct NumaComplementPlacement {
      bool place = false;
@@ -192,7 +233,7 @@ index 5decc0ed..d807cf2c 100644
      std::vector<uint64_t> free_before;                      ///< MemFree per node before the allocation
      std::vector<uint64_t> free_after;                       ///< the same after the model files' pages are released
      std::atomic<bool> pin_failed{false};
-@@ -619,32 +643,33 @@ struct NumaComplementPlacement {
+@@ -686,32 +710,33 @@ struct NumaComplementPlacement {
  
      /// Decides from the live pool's plan; false with a logged reason when the split is on but placement cannot run.
      void init(const std::vector<uint64_t>& offsets, int64_t n_expert, const std::vector<uint64_t>& blob_bytes,
@@ -231,7 +272,7 @@ index 5decc0ed..d807cf2c 100644
                      if (r.second > r.first) all.push_back(r);
              }
              std::sort(all.begin(), all.end());
-@@ -657,10 +682,16 @@ struct NumaComplementPlacement {
+@@ -724,10 +749,16 @@ struct NumaComplementPlacement {
          }
          place = true;
          t0 = std::chrono::steady_clock::now();
@@ -249,7 +290,7 @@ index 5decc0ed..d807cf2c 100644
      }
  
      /// Touches one byte per page of each slice's ranges clipped to [lo, hi), one pinned thread per slice; then the
-@@ -673,6 +704,12 @@ struct NumaComplementPlacement {
+@@ -740,6 +771,12 @@ struct NumaComplementPlacement {
              CPU_ZERO(&set);
              CPU_SET(core[k], &set);
              if (sched_setaffinity(0, sizeof set, &set) != 0) pin_failed = true;
@@ -262,7 +303,7 @@ index 5decc0ed..d807cf2c 100644
              const auto& rs = ranges[k];
              auto it = std::partition_point(rs.begin(), rs.end(), [&](const auto& r) { return r.second <= lo; });
              for (; it != rs.end() && it->first < hi; ++it)
-@@ -680,13 +717,14 @@ struct NumaComplementPlacement {
+@@ -747,13 +784,14 @@ struct NumaComplementPlacement {
                      ((volatile uint8_t*) arena)[at] = 0;
          };
          // CBA: a failed spawn terminates; fall back to an unpinned touch if it ever happens
@@ -282,7 +323,7 @@ index 5decc0ed..d807cf2c 100644
                  while (c[k] < ranges[k].size() && ranges[k][c[k]].second <= at) ++c[k];
                  covered = covered || (c[k] < ranges[k].size() && ranges[k][c[k]].first <= at);
              }
-@@ -697,10 +735,10 @@ struct NumaComplementPlacement {
+@@ -764,10 +802,10 @@ struct NumaComplementPlacement {
      /// After the drop: a node whose free memory cannot take its slice plus `reserve_share` will spill to the other node
      /// (no local reclaim); named up front, the 95 % check stays the verdict.
      void check_room(uint64_t reserve_share) const {
@@ -295,7 +336,7 @@ index 5decc0ed..d807cf2c 100644
                                       "%.2f GiB slice plus %.2f GiB of reserve\n",
                               nodes[k], (double) room / 1073741824.0, (double) slice_bytes[k] / 1073741824.0,
                               (double) reserve_share / 1073741824.0);
-@@ -712,13 +750,13 @@ struct NumaComplementPlacement {
+@@ -779,13 +817,13 @@ struct NumaComplementPlacement {
      /// stopped early, `registered < bytes` that the driver did not page-lock all of it: the placement then fails.
      void report(const uint8_t* arena, uint64_t got, uint64_t registered, uint64_t bytes, const char* stop) const {
          const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -313,7 +354,7 @@ index 5decc0ed..d807cf2c 100644
              uint64_t n = 0;
              pages.clear();
              for (const auto& r : ranges[k])
-@@ -742,39 +780,45 @@ struct NumaComplementPlacement {
+@@ -809,39 +847,45 @@ struct NumaComplementPlacement {
              }
              on_node[k] = nodes[k] >= 0 && nodes[k] < 64 ? per_node[k][nodes[k]] : 0;
          }
@@ -371,7 +412,22 @@ index 5decc0ed..d807cf2c 100644
                                       "on node %d (< 95 %%; of %llu sampled: node %d %llu, node %d %llu, not present %llu)\n",
                               k, share[k], nodes[k], (unsigned long long) sampled[k], nodes[0],
                               (unsigned long long) per_node[k][nodes[0]], nodes[1], (unsigned long long) per_node[k][nodes[1]],
-@@ -6189,7 +6233,42 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
+@@ -6576,6 +6620,14 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
+ #else
+     static const bool arena_mmap = [] { const char* v = std::getenv("STRATA_ARENA_MMAP"); return v && v[0] == '1'; }();
+     if (arena_mmap) {
++#if defined(__linux__)
++        // Refuse before the reusable-file fast path: it returns before first-touch planning.
++        const auto& plan = strata::kernels::cpu::active_numa_split();
++        if (plan.on && !plan.test && plan.slices == 4) {
++            err = "four-node arena placement requires a private native GGUF arena (no mmap/shared/pin-by-need)";
++            return false;
++        }
++#endif
+         const uint64_t file_bytes = want + (uint64_t) blob;
+         uint64_t have = 0;
+         {
+@@ -6836,7 +6888,42 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
  #else
      const bool deferred = false;
  #endif
@@ -415,7 +471,7 @@ index 5decc0ed..d807cf2c 100644
                                                 max_pinned_bytes, shared_arena_file, pack_hash)
                     : deferred ? new PinnedArena(want + (uint64_t) blob, bounds, PinnedArena::Deferred{})
                                : new PinnedArena(want + (uint64_t) blob, bounds, max_pinned_bytes,
-@@ -6322,6 +6401,9 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
+@@ -6970,6 +7057,9 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
          std::fprintf(stderr, "strata generate: STRATA_ARENA_MMAP: %s %s (the next start maps it)\n",
                       ok ? "wrote" : "could NOT write", path.c_str());
      }
@@ -425,16 +481,16 @@ index 5decc0ed..d807cf2c 100644
      arena_ = a;
      base_ = a->data();
      pinned_bytes_ = a->registered_bytes;
-diff --git a/src/core/pinned.cu b/src/core/pinned.cu
-index 81b9d191..cfbbaccb 100644
---- a/src/core/pinned.cu
-+++ b/src/core/pinned.cu
-@@ -139,9 +139,23 @@ uint64_t free_huge_bytes() {
- // are the resident arena.  This shared-file layout is intended for tmpfs (/dev/shm); hugetlbfs would need
+diff --git a/engine/src/core/pinned.cu b/engine/src/core/pinned.cu
+index bac2b5826..89fb878f2 100644
+--- a/engine/src/core/pinned.cu
++++ b/engine/src/core/pinned.cu
+@@ -159,9 +159,23 @@ bool numa_arena_usable(uint64_t bytes);
  // hugepage-aligned file size and arena offset rather than the 4 KiB header layout used here.
  void* reserve(uint64_t bytes, PageBacking& got, std::string& note, const std::string& shared_file,
--              uint64_t shared_pack_hash, void*& mapping_base, uint64_t& mapping_bytes) {
-+              uint64_t shared_pack_hash, void*& mapping_base, uint64_t& mapping_bytes, [[maybe_unused]] bool normal_pages = false) {
+               uint64_t shared_pack_hash, void*& mapping_base, uint64_t& mapping_bytes,
+-              bool numa_placeable) {
++              bool numa_placeable, [[maybe_unused]] bool normal_pages = false) {
      mapping_base = nullptr;
      mapping_bytes = 0;
 +#if defined(__linux__)
@@ -454,7 +510,7 @@ index 81b9d191..cfbbaccb 100644
  
  #ifdef _WIN32
      if (!shared_file.empty()) {
-@@ -736,9 +750,14 @@ PinnedArena::PinnedArena(uint64_t bytes, uint64_t slice) : PinnedArena(bytes, un
+@@ -1030,7 +1044,12 @@ PinnedArena::PinnedArena(uint64_t bytes, uint64_t slice) : PinnedArena(bytes, un
  
  PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
                           uint64_t max_pinned_bytes, const std::string& shared_file,
@@ -466,12 +522,18 @@ index 81b9d191..cfbbaccb 100644
 +                         uint64_t max_pinned_bytes, const std::string& shared_file,
 +                         uint64_t shared_pack_hash, const std::function<void(uint8_t*, uint64_t)>& first_touch) : capacity(bytes) {
      if (bytes == 0) return;
--    base = reserve(bytes, backing, note, shared_file, shared_pack_hash, mapping_base, mapping_bytes);
-+    base = reserve(bytes, backing, note, shared_file, shared_pack_hash, mapping_base, mapping_bytes, bool(first_touch));
+ #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+     if (shared_file.empty() && strata::core::halo_q4_active()) {
+@@ -1080,7 +1099,7 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
+     }
+ #endif
+     base = reserve(bytes, backing, note, shared_file, shared_pack_hash, mapping_base, mapping_bytes,
+-                      /*numa_placeable=*/true);
++                      /*numa_placeable=*/true, bool(first_touch));
      if (!shared_file.empty() && base != nullptr && mapping_base != nullptr)
          shared_state = reinterpret_cast<std::atomic<uint64_t>*>(static_cast<char*>(mapping_base) +
                                                                  offsetof(SharedArenaHeader, reserved));
-@@ -747,6 +766,18 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
+@@ -1089,6 +1108,17 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
          mapping_bytes = bytes;
      }
  
@@ -485,15 +547,22 @@ index 81b9d191..cfbbaccb 100644
 +            note = std::string("NUMA first-touch failed: ") + error.what();
 +            return;
 +        }
++    } else {
+ #if defined(_WIN32)
+     // STRATA_NUMA_ARENA=1 places the slices first: the twin touches every page from node-pinned threads, so the
+     // pages are resident when they register - the cost the comment below warns about, measured at ~90 ms per
+@@ -1099,6 +1129,7 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
+     if (base && shared_state == nullptr && backing == PageBacking::NormalPages)
+         place_arena_numa_slices(base, bytes, note);
+ #endif
 +    }
-+
      // Register with CUDA BEFORE any page is touched: cudaHostRegister pins what is resident now, and a region
      // that has already been faulted in page by page is far more expensive to register and may fail outright.
      if (base && arena_no_register()) {
-diff --git a/src/kernels/cpu/numa_pool_test.cpp b/src/kernels/cpu/numa_pool_test.cpp
-index 58092f42..8a0d2484 100644
---- a/src/kernels/cpu/numa_pool_test.cpp
-+++ b/src/kernels/cpu/numa_pool_test.cpp
+diff --git a/engine/src/kernels/cpu/numa_pool_test.cpp b/engine/src/kernels/cpu/numa_pool_test.cpp
+index 58092f42b..8a0d2484b 100644
+--- a/engine/src/kernels/cpu/numa_pool_test.cpp
++++ b/engine/src/kernels/cpu/numa_pool_test.cpp
 @@ -136,6 +136,21 @@ int main() {
          expect(!d.on, "every core on node 0: off");
      }
@@ -516,13 +585,13 @@ index 58092f42..8a0d2484 100644
      fs::remove_all(tmp);
      if (g_fail) {
          std::fprintf(stderr, "numa_pool_test: %d failure(s)\n", g_fail);
-diff --git a/src/kernels/cpu/pool.cpp b/src/kernels/cpu/pool.cpp
-index a43b5c6e..f0803ca3 100644
---- a/src/kernels/cpu/pool.cpp
-+++ b/src/kernels/cpu/pool.cpp
-@@ -627,11 +627,11 @@ int numa_node_count() {
- // The real-node split for threads on `thread_core` (numa_pool.hpp).  Linux only: the placement of the experts' memory
- // (first touch by threads pinned to a node, move_pages to check) has no Windows or macOS version.
+diff --git a/engine/src/kernels/cpu/pool.cpp b/engine/src/kernels/cpu/pool.cpp
+index db958424d..96e0ea9ee 100644
+--- a/engine/src/kernels/cpu/pool.cpp
++++ b/engine/src/kernels/cpu/pool.cpp
+@@ -702,11 +702,11 @@ int numa_node_count() {
+ // The real-node split for threads on `thread_core` (numa_pool.hpp).  On Linux it runs whenever >=2 nodes exist;
+ // on Windows (#6523/#6554) it runs across processor groups when STRATA_NUMA_ARENA=1 or explicit STRATA_NUMA_SPLIT=1.
  NumaSplitDecision decide_real_numa_split([[maybe_unused]] const std::vector<int>& thread_core, [[maybe_unused]] int n_workers,
 -                                         [[maybe_unused]] bool pinned) {
 +                                         [[maybe_unused]] bool pinned, int slices = 2) {
@@ -531,10 +600,10 @@ index a43b5c6e..f0803ca3 100644
      const char* rotate = std::getenv("STRATA_EXCHANGE_ROTATE");
 -    return decide_numa_split(thread_core, n_workers, pinned, rotate != nullptr && std::strcmp(rotate, "1") == 0, cpu_numa_node);
 +    return decide_numa_split(thread_core, n_workers, pinned, rotate != nullptr && std::strcmp(rotate, "1") == 0, cpu_numa_node, slices);
- #else
-     NumaSplitDecision d;
-     d.why = "the split needs Linux";
-@@ -751,13 +751,14 @@ ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works, PoolAffinity af
+ #elif defined(_WIN32)
+     const char* arena = std::getenv("STRATA_NUMA_ARENA");
+     const char* split = std::getenv("STRATA_NUMA_SPLIT");
+@@ -873,13 +873,14 @@ ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works, PoolAffinity af
      // 0.2.2: with 2 or more NUMA nodes and neither variable set the split is tried by itself, and STRATA_NUMA_POOL=0 turns that
      // off (numa_pool.hpp).  One node: pick_numa_pool says Unchanged and nothing below differs from the pool before the split.
      const char* env = std::getenv("STRATA_NUMA_SPLIT");
@@ -550,7 +619,7 @@ index a43b5c6e..f0803ca3 100644
      const PoolPlanInput plan_in = pool_plan_input(topo_);
      const PoolPlan wplan = plan_pool_workers(plan_in);
      // --pool-cores (experimental, off by default): the person's own list of logical processors for the workers.  The plan above
-@@ -857,44 +858,44 @@ ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works, PoolAffinity af
+@@ -989,44 +990,44 @@ ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works, PoolAffinity af
      // first instruction), and never revised.  Unset: the plan stays empty and nothing below runs.
      NumaSplitPlan plan;
      if (!env_off && !env_known) {
@@ -609,7 +678,7 @@ index a43b5c6e..f0803ca3 100644
              for (int k : slice) ++slice_threads_[(size_t) k];
              if (auto_pool)
                  std::fprintf(stderr, "strata cpu pool: NUMA pool on: %d NUMA nodes found, one slice of the pool per node "
-@@ -902,9 +903,12 @@ ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works, PoolAffinity af
+@@ -1034,9 +1035,12 @@ ExpertPool::ExpertPool(int n_workers, bool pin, bool host_works, PoolAffinity af
              if (plan.test)
                  std::fprintf(stderr, "strata cpu pool: NUMA split on (test, no real nodes): slice 0 = %d threads, "
                                       "slice 1 = %d threads\n", slice_threads_[0], slice_threads_[1]);
@@ -625,7 +694,7 @@ index a43b5c6e..f0803ca3 100644
          } else {
              std::fprintf(stderr, "strata cpu pool: NUMA split off: %s\n", plan.why.c_str());
          }
-@@ -1091,7 +1095,7 @@ int ExpertPool::numa_plan_phase(int per, int nb) {
+@@ -1252,7 +1256,7 @@ int ExpertPool::numa_plan_phase(int per, int nb) {
          ns.h = per * (k + 1) / numa_n_ - ns.row0;
          ns.rows = (int64_t) nb * ns.h;
          // about three tasks per thread of the slice's node; an explicit --pool-tasks is shared between the slices
@@ -634,12 +703,12 @@ index a43b5c6e..f0803ca3 100644
          ns.tasks = (int) (std::min)(want, ns.rows);
          ns.base = base;
          base += ns.tasks;
-diff --git a/src/kernels/cpu/pool_tasks_test.cpp b/src/kernels/cpu/pool_tasks_test.cpp
-index aa272880..7b38b053 100644
---- a/src/kernels/cpu/pool_tasks_test.cpp
-+++ b/src/kernels/cpu/pool_tasks_test.cpp
-@@ -118,14 +118,15 @@ int main(int argc, char** argv) {
-             }
+diff --git a/engine/src/kernels/cpu/pool_tasks_test.cpp b/engine/src/kernels/cpu/pool_tasks_test.cpp
+index 6858bcbe2..ff71cc896 100644
+--- a/engine/src/kernels/cpu/pool_tasks_test.cpp
++++ b/engine/src/kernels/cpu/pool_tasks_test.cpp
+@@ -159,14 +159,15 @@ int main(int argc, char** argv) {
+         }
          // STRATA_NUMA_SPLIT=test: two slices without a real second node (thread j -> slice j % 2), every worker
          // sleeping between batches (spin 0) so the late-wake path of issue #29 runs constantly
 -        put_env("STRATA_NUMA_SPLIT", "test");
@@ -658,7 +727,7 @@ index aa272880..7b38b053 100644
                      std::fprintf(stderr, "numa-split slices %d, expected %d (workers=%d host=%d)\n",
                                   pool.numa_slices(), slices, workers, host);
                      return 1;
-@@ -143,6 +144,8 @@ int main(int argc, char** argv) {
+@@ -184,6 +185,8 @@ int main(int argc, char** argv) {
                  }
                  pool.diag(stderr);
              }
@@ -667,37 +736,11 @@ index aa272880..7b38b053 100644
          // The split with modes 0-4 between the native batches, on one pool: a mode-0..4 batch lives on `head_`, a
          // native one on the slice heads, so this alternates the two families of heads (a stale claim must fail on
          // the other family) and runs the per-slice `parked` through the non-native modes.  The Strata-form kernels
-diff --git a/src/program/generate.cpp b/src/program/generate.cpp
-index ca2548d9..6eb2037b 100644
---- a/src/program/generate.cpp
-+++ b/src/program/generate.cpp
-@@ -7887,7 +7887,7 @@ int main(int argc, char** argv) {
-     if (pool.plan_limit()[0] != '\0' && !pool.explicit_cores())   // the default count: what it was bounded by (a configured count is never changed; --pool-cores has its own line below)
-         std::fprintf(stderr, "strata generate: CPU pool: %d workers by default (%d physical cores, %d logical processors; bounded by %s)\n",
-                      pool.workers(), pool.plan_cores(), pool.plan_logical(), pool.plan_limit());
--    if (srcp == &arena_src && strata::kernels::cpu::active_numa_split().on && !strata::kernels::cpu::active_numa_split().test)
-+    if (srcp == &arena_src && strata::kernels::cpu::active_numa_split().on && !strata::kernels::cpu::active_numa_split().test && strata::kernels::cpu::active_numa_split().slices == 2)
-         std::fprintf(stderr, "strata generate: NUMA split on, but this model's experts come from the arena path: memory is "
-                              "not placed per node (known limitation)\n");
-     if (pool.is_hybrid() && pool.affinity() != strata::kernels::cpu::PoolAffinity::All) {
-@@ -21349,8 +21349,10 @@ int main(int argc, char** argv) {
-                         pool.ms_multi_q / rounds, pool.ms_multi_down / rounds,
-                         (double) pool.multi_bytes / 1e6 / std::max(1e-9, pool.ms_multi_gu + pool.ms_multi_down),
-                         (drive.cpu_ms - pool_ms0) / rounds);
--        if (rounds > 0 && pool.numa_slices() == 2)   // STRATA_NUMA_SPLIT: each slice's drain, publish to its last task
--            std::printf("; numa slices: s0 %.3f ms  s1 %.3f ms", pool.numa_slice_ms(0) / rounds, pool.numa_slice_ms(1) / rounds);
-+        if (rounds > 0 && pool.numa_slices() > 0) {
-+            std::printf("; numa slices:");
-+            for (int k = 0; k < pool.numa_slices(); ++k) std::printf(" s%d %.3f ms", k, pool.numa_slice_ms(k) / rounds);
-+        }
-         if (rounds > 0) std::printf("\n");
-         if (rounds > 0)
-             std::printf("%-24s plan %.3f  activation quantize %.3f  jobs %.3f  run %.3f ms/round\n", "dispatch",
-diff --git a/tests/core/file_expert_source_test.cpp b/tests/core/file_expert_source_test.cpp
-index 3f3cf532..ef7cf931 100644
---- a/tests/core/file_expert_source_test.cpp
-+++ b/tests/core/file_expert_source_test.cpp
-@@ -474,6 +474,19 @@ void test_numa_slice_ranges() {
+diff --git a/engine/tests/core/file_expert_source_test.cpp b/engine/tests/core/file_expert_source_test.cpp
+index bb3ca485c..cd24de847 100644
+--- a/engine/tests/core/file_expert_source_test.cpp
++++ b/engine/tests/core/file_expert_source_test.cpp
+@@ -475,6 +475,19 @@ void test_numa_slice_ranges() {
      require(b[0].first <= 435200 + P && 435200 + P < b[0].second, "a slice-1 gate byte not in slice 1's gate range");
      require(a[1].first <= 870400 && 870400 < a[1].second, "the gate/up boundary page was not slice 0's up range");
      require(!(b[0].first <= 870400 && 870400 < b[0].second), "the gate/up boundary page was in slice 1's gate range");

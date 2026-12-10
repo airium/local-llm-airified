@@ -15,7 +15,8 @@ for arg in "$@"; do
   esac
 done
 python3 "${ROOT}/tools/apply_patches.py" --check
-SOURCE="${ROOT}/vendor/strata/tools/vision"
+TERMINAL=$(python3 "${ROOT}/tools/source_config.py" --terminal)
+SOURCE="${TERMINAL}/tools/vision"
 mkdir -p "$VISION_BUILD_DIR"
 VISION_BUILD_DIR=$(cd -- "$VISION_BUILD_DIR" && pwd -P)
 if [[ -f "${VISION_BUILD_DIR}/CMakeCache.txt" ]]; then
@@ -29,7 +30,7 @@ fi
 cmake "${fresh[@]}" -S "$SOURCE" -B "$VISION_BUILD_DIR" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DSTRATA_PORTABLE=ON -DSTRATA_VISION_CUDA=ON \
   -DCMAKE_CUDA_COMPILER="${CUDA_TOOLKIT}/bin/nvcc" -DCUDAToolkit_ROOT="$CUDA_TOOLKIT" \
-  -DCMAKE_CUDA_ARCHITECTURES=75-real -DLLAMA_DIR="${ROOT}/vendor/llama.cpp"
+  -DCMAKE_CUDA_ARCHITECTURES=75-real
 cmake --build "$VISION_BUILD_DIR" "${build_extra[@]}" --parallel "$BUILD_JOBS" \
-  --target strata-vision strata-vision-gguf-test strata-vision-arch-test
+  --target strata-vision strata-vision-arch-test
 python3 "${ROOT}/tools/vision_build_manifest.py" "$VISION_BUILD_DIR"

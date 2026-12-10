@@ -5,7 +5,8 @@ import sys
 import threading
 import unittest
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'vendor/strata'))
+_RAW=Path(__file__).resolve().parents[1]/'vendor/strata'
+sys.path.insert(0,str(_RAW/'terminal' if (_RAW/'terminal/serve/server.py').is_file() else _RAW))
 try:
     from serve.server import StrataEngine
 except ModuleNotFoundError as error:

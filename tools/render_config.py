@@ -5,11 +5,11 @@ import importlib.util
 import os
 from pathlib import Path
 import sys
-from source_config import load_manifest, source_dir
+from source_config import load_manifest, source_dir, terminal_dir
 
 ROOT = Path(__file__).resolve().parents[1]
 _, selected_manifest = load_manifest()
-SOURCE = source_dir(selected_manifest)
+SOURCE = terminal_dir(source_dir(selected_manifest))
 
 
 def path(name, default):
@@ -27,7 +27,7 @@ def integer(name, default, minimum=1):
     return value
 
 
-profile_name = os.environ.get("PROFILE", "q4km-int8kv-256k-dflash2-sm75-tcwide-c50")
+profile_name = os.environ.get("PROFILE", "q4km-int8kv-256k-dflash2-sm75-tp2-16k-hcnative-persistent")
 if "/" in profile_name or "\\" in profile_name:
     raise SystemExit("PROFILE must name a file in profiles/")
 profile = json.loads((ROOT / "profiles" / (profile_name + ".json")).read_text())
@@ -40,13 +40,26 @@ runtime = Path(path("RUNTIME_DIR", "runtime"))
 runtime.mkdir(parents=True, exist_ok=True)
 env = {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "LD_LIBRARY_PATH": path("ENGINE_LIBRARY_PATH", str(Path(engine).parent))}
 env.update(profile.get("environment", {}))
-for key in ["STRATA_SM75_PERF", "STRATA_BF16_TC", "STRATA_BF16_TC_SCOPE",
-            "STRATA_BF16_TC_WIDE_X", "STRATA_BF16_F32", "STRATA_BF16_F32_SCOPE", "STRATA_XN_F16",
-            "STRATA_MMQ_KQ", "STRATA_MMQ_DIRECT", "STRATA_EXPERT_V2K", "STRATA_EXPERT_V2K_Q50",
-            "STRATA_PF_HC_REGION", "STRATA_TSUM", "STRATA_PA_V2T", "STRATA_AUX_CPUS", "STRATA_MANIFEST",
-            "STRATA_NUMA_SPLIT", "STRATA_POOL_SUMMARY",
-            "STRATA_FUSE_CONVAB", "STRATA_FUSE_HITS", "STRATA_SM75_HEAD_PF",
-            "STRATA_HC_NATIVE", "STRATA_HC_NATIVE_NO_BF16"]:
+for key in [
+    "STRATA_SM75_PERF", "STRATA_BF16_TC", "STRATA_BF16_TC_SCOPE",
+    "STRATA_BF16_TC_WIDE_X", "STRATA_BF16_F32", "STRATA_BF16_F32_SCOPE", "STRATA_XN_F16",
+    "STRATA_EXPERT_V2K", "STRATA_EXPERT_V2K_Q50", "STRATA_PF_HC_REGION",
+    "STRATA_TSUM", "STRATA_PA_V2T", "STRATA_AUX_CPUS", "STRATA_MANIFEST",
+    "STRATA_NUMA_SPLIT", "STRATA_POOL_SUMMARY",
+    "STRATA_FUSE_CONVAB", "STRATA_FUSE_HITS", "STRATA_SM75_HEAD_PF",
+    "STRATA_HC_NATIVE", "STRATA_HC_NATIVE_NO_BF16", "STRATA_QFUSE",
+    "STRATA_ADAPT_LAG", "STRATA_ATTN_DAILY", "STRATA_B6_MMVQ_ROWS",
+    "STRATA_DEQUANT_SIDE", "STRATA_DF_PLE", "STRATA_EXP_MODE",
+    "STRATA_FUSE_DECODE", "STRATA_FUSE_WAIT", "STRATA_GDN_CONVL2",
+    "STRATA_GDN_SPLIT", "STRATA_GDN_TC", "STRATA_GR_UP75", "STRATA_GU_SWIGLU",
+    "STRATA_HC_UPMIX", "STRATA_LFUSE", "STRATA_PEER_HEAD_SPLIT",
+    "STRATA_PF_FUSE_COMBINE_WRITE", "STRATA_PF_FUSE_INJECT", "STRATA_PF_SG_DOT",
+    "STRATA_PLE_COMPACT", "STRATA_PLE_COPY_STREAM", "STRATA_PREFILL_RING",
+    "STRATA_Q80_ROWS1", "STRATA_QSA_ROWS", "STRATA_SCORES_HALVE",
+    "STRATA_SCORES_THREAD", "STRATA_SELECT_SIMT", "STRATA_SH_STREAM",
+    "STRATA_SIDE_MIXER", "STRATA_TOPK_REG_MIN_BLOCKS", "STRATA_TOPK_SAMPLE",
+    "STRATA_VERIFY_DEVICE_HITS", "STRATA_SESSION_ALL_CHECKPOINTS", "STRATA_SESSION_VERIFY",
+]:
     if key in os.environ:
         env[key] = os.environ[key]
 args = ["--pack", pack, "--native", first, "--ple-gguf", path("PLE_GGUF", first),
@@ -64,6 +77,18 @@ if trim_weights:
     args.append("--trim-stage-weights")
 if profile.get("prompt_cache_tail"):
     args.append("--prompt-cache-tail")
+has_tp = "tp" in profile
+has_split = "layer_split" in profile
+if has_tp and has_split:
+    raise SystemExit("profile cannot set both tp and layer_split")
+if has_tp:
+    tp = profile["tp"]
+    if isinstance(tp, bool) or not isinstance(tp, int) or tp < 1:
+        raise SystemExit("profile tp must be an integer >= 1")
+    if tp > 1:
+        args.extend(["--tp", str(tp)])
+elif not has_split:
+    raise SystemExit("profile must set tp or layer_split")
 if profile.get("persistent_cache"):
     cache_root = path("PERSISTENT_CACHE_DIR", "../strata-kv-caches")
     env.update(STRATA_PERSISTENT_CACHE_DIR=cache_root,
@@ -72,9 +97,15 @@ if profile.get("persistent_cache"):
 cfg = {"exe":engine,"args":args,"cwd":str(SOURCE),"tokenizer":str(Path(pack)/"tokenizer"),
        "model_name":os.environ.get("SERVED_NAME","orcarouter-qwen3.8-flash-next-q4-k-m"),
        "gpu":[int(x) for x in os.environ.get("GPU_DEVICES","2,3").split(",")],"gpu_order":"as_given",
-       "layer_split":profile["layer_split"],"parallel":1,"host":os.environ.get("HOST","127.0.0.1"),
+       "parallel":1,"host":os.environ.get("HOST","127.0.0.1"),
        "port":int(os.environ.get("PORT","3893")),"fit_max_tokens":False,"env":env,
        "log":str(runtime/(profile_name+".engine.log"))}
+if has_split:
+    cfg["layer_split"] = profile["layer_split"]
+if "drafting" in profile:
+    cfg["drafting"] = profile["drafting"]
+elif has_tp and profile["tp"] > 1:
+    cfg["drafting"] = "manual"
 cpu_mode = os.environ.get("CPU_NUMA_POLICY", "auto").lower()
 if cpu_mode not in ("auto", "off"):
     raise SystemExit("CPU_NUMA_POLICY must be auto or off")
