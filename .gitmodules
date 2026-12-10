@@ -1,6 +1,0 @@
-[submodule "vendor/strata"]
-	path = vendor/strata
-	url = https://github.com/Niko1221/Strata.git
-[submodule "vendor/llama.cpp"]
-	path = vendor/llama.cpp
-	url = https://github.com/ggml-org/llama.cpp.git

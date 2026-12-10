@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """Apply manifest patches without resetting or staging the vendor worktree."""
 import argparse
-import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
-from source_config import load_manifest, rooted, source_dir
-
-ROOT = Path(__file__).resolve().parents[1]
+from source_config import checkout_revision, load_manifest, rooted, source_dir
 
 
 def git(source, args, **kwargs):
@@ -26,11 +23,11 @@ def main():
     selected_source = source_dir(manifest, options.source)
     for entry in [manifest] + manifest.get("dependencies", []):
         source = selected_source if entry is manifest else rooted(entry["path"])
-        result = git(source, ["rev-parse", "HEAD"], capture_output=True, text=True)
-        if result.returncode or result.stdout.strip() != entry["revision"]:
-            raise SystemExit(f"Unexpected revision in {entry['path']}: expected {entry['revision']}; left unchanged")
+        if checkout_revision(source) != entry["revision"]:
+            raise SystemExit(f"Missing checkout or unexpected revision in {source}: expected {entry['revision']}; "
+                             "left unchanged. Use tools/setup_sources.py to prepare missing sources.")
     for entry in manifest.get("dependencies", []):
-        source = ROOT / entry["path"]
+        source = rooted(entry["path"])
         if git(source, ["diff", "--quiet", "HEAD", "--"]).returncode:
             raise SystemExit(f"Undeclared dependency edits in {entry['path']}; preserved.")
     source = selected_source

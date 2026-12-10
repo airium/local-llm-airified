@@ -5,3 +5,5 @@ build/
 config.env
 runtime/
 .cache/
+/vendor/strata/
+/vendor/llama.cpp/
