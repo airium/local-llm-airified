@@ -1,6 +1,7 @@
 # Local patch series
 
-`upstream.json` records application order and the exact Strata base (`0.1.78`, `3c18849d`).
+`upstream.json` records application order and the exact Strata base (62 commits after release
+`v0.2.29`, C++ engine `0.1.78`, revision `3c18849d`).
 Apply/check with `python3 tools/apply_patches.py [--check]`; export focused vendor edits with
 `python3 tools/record_patch.py NAME.patch PATH...`. Neither helper stages the vendor's real
 index. Unexpected revisions, conflicts and undeclared tracked edits are preserved and reported.

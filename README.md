@@ -32,25 +32,27 @@ non-NVLink or asymmetric pairs.
 
 ## Performance
 
-The promoted **Strata 0.1.78 NVLink TP2** default gains **+28.9–52.2% prefill and +23.8–31.6%
-decode** over the previous `0.1.59.1` layer-split default, and **+64.6–92.6% prefill / +39.1–42.6%
-decode** over unmodified upstream `0.1.78`.
+The promoted **NVLink TP2 default** (post-`v0.2.29`, engine `0.1.78`) gains **+28.9–52.2% prefill
+and +23.8–31.6% decode** over the previous engine `0.1.59.1` layer-split default, and **+64.6–92.6%
+prefill / +39.1–42.6% decode** over unmodified upstream engine `0.1.78`.
 
 | Route | 32K code | 128K code | 32K prose | 128K prose |
 | --- | ---: | ---: | ---: | ---: |
 | Upstream release engine 0.1.58, Orca guide settings (512-token prefill) | 406.0 / 78.75 | 397.5 / 75.30 | 414.6 / 65.62 | 401.7 / 61.61 |
 | Historical unmodified-operator source build, automatic prefill chunking | 1644.1 / 77.0 | 1697.0 / 75.4 | 1648.6 / 64.8 | 1700.2 / 61.8 |
-| Upstream 0.1.78, unmodified (layer split) | 1730 / 87.17 | 1997 / 87.35 | 1787 / 74.56 | 2002 / 72.87 |
-| Strata 0.1.78 with SM75 layer-split port | 2137 / 91.43 | 2465 / 93.87 | 2186 / 79.12 | 2482 / 76.96 |
-| Previous 0.1.59.1 default (24/24 layer split, native HC) | 2207 / 96.49 | 2550 / 99.21 | 2242 / 80.78 | 2556 / 81.40 |
-| **This repo, default profile (Strata 0.1.78, NVLink TP2)** | **3333 / 121.25** | **3288 / 122.80** | **3412 / 106.34** | **3302 / 102.74** |
+| Upstream engine 0.1.78 (`3c18849d`), unmodified (layer split) | 1730 / 87.17 | 1997 / 87.35 | 1787 / 74.56 | 2002 / 72.87 |
+| Engine 0.1.78 with SM75 layer-split port | 2137 / 91.43 | 2465 / 93.87 | 2186 / 79.12 | 2482 / 76.96 |
+| Previous engine 0.1.59.1 default (24/24 layer split, native HC) | 2207 / 96.49 | 2550 / 99.21 | 2242 / 80.78 | 2556 / 81.40 |
+| **This repo, default profile (post-`v0.2.29`, engine 0.1.78, NVLink TP2)** | **3333 / 121.25** | **3288 / 122.80** | **3412 / 106.34** | **3302 / 102.74** |
 
 Cells show **prefill / decode tokens/s**: **32768 or 131072 input tokens, 1024 natural output
 tokens**, greedy sampling, normal EOS, one request, no prefix reuse, model loading and a warm-up
 excluded. Prefill = input tokens / client time to first token; decode excludes the first streamed
-batch. The default, SM75 layer-split port and previous `0.1.59.1` default are means of two
-fresh-process runs on [upstream `3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5)
-(or `13eedf55` for `0.1.59.1`); unmodified `0.1.78` is one run from the same comparison. Older rows
+batch. Strata versions its C++ engine (`0.1.x`) separately from its GitHub release tags (`v0.2.x`);
+[upstream `3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5)
+is 62 commits after [`v0.2.29`](https://github.com/Niko1221/Strata/releases/tag/v0.2.29) and reports
+engine `0.1.78`. The default, SM75 layer-split port and previous `0.1.59.1` (`13eedf55`) default are
+means of two fresh-process runs; unmodified `0.1.78` is one run from the same comparison. Older rows
 are historical. The prompts, GPU pair and timing definitions are the same.
 
 Peak usage of the default profile across full-window text and CPU-vision runs: **20.86 / 20.91 GiB
@@ -71,7 +73,7 @@ so code and prose differ.
 | Host | Linux x86-64; Ubuntu 26.04.1 LTS, NVIDIA driver 615.71.09 |
 | CUDA / compiler | CUDA **13.4**, GCC **15.2** |
 | Build tools | CMake **4.2.3**, Ninja, Python **3.10+** (3.13.2 tested) |
-| Strata base | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5) (engine `0.1.78`) plus [6 modular local patches](upstream.json); ggml and the vision tower are vendored in Strata |
+| Strata base | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5) (62 commits after [`v0.2.29`](https://github.com/Niko1221/Strata/releases/tag/v0.2.29); C++ engine `0.1.78`) plus [6 modular local patches](upstream.json); ggml and the vision tower are vendored in Strata |
 
 **Ordinary 11-GiB 2080 Ti cards are not qualified.** The build targets `75-real`; other GPU
 architectures and toolchains are not covered by these results. RAM below about 128 GiB is untested.
