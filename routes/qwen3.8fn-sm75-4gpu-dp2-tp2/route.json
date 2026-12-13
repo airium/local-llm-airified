@@ -1,0 +1,12 @@
+{
+  "id": "qwen3.8fn-sm75-4gpu-dp2-tp2",
+  "order": 40,
+  "title": "Qwen3.8-Flash-Next · 4x 2080 Ti DP=2 x TP=2 (Low-Latency)",
+  "model": "OrcaRouter Qwen3.8-Flash-Next-Uncensored Q4_K_M (262K INT8 KV, DFlash2)",
+  "hardware": "4x RTX 2080 Ti 22 GiB (SM75, two NVLink pairs e.g. 0-1 & 2-3), >=128 GiB RAM",
+  "gpus": 4,
+  "concurrency": "2 requests",
+  "default_gpu_devices": "0,1,2,3",
+  "default_profile": "q4km-int8kv-256k-dflash2-sm75-dp2-tp2-16k-hcnative-shared",
+  "summary": "2x NVLink TP2 in ~100 GiB RAM (shared 4-node NUMA arena): 3289/128 solo, 6327-6425 PP / 227-236 TG at C=2."
+}

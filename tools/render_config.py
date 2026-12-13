@@ -104,6 +104,8 @@ if trim_weights:
     args.append("--trim-stage-weights")
 if profile.get("prompt_cache_tail"):
     args.append("--prompt-cache-tail")
+if profile.get("ple_io"):
+    args.extend(["--ple-io", str(profile["ple_io"])])
 has_tp = "tp" in profile
 has_split = "layer_split" in profile
 if has_tp and has_split:
@@ -116,6 +118,9 @@ if has_tp:
         args.extend(["--tp", str(tp)])
 elif not has_split:
     raise SystemExit("profile must set tp or layer_split")
+replicas = profile.get("replicas", 1)
+if isinstance(replicas, bool) or not isinstance(replicas, int) or replicas < 1:
+    raise SystemExit("profile replicas must be an integer >= 1")
 default_gpus = (route_meta or {}).get("default_gpu_devices", "2,3")
 gpu_raw = os.environ.get("GPU_DEVICES") or default_gpus
 try:
@@ -124,8 +129,12 @@ except ValueError:
     raise SystemExit(f"GPU_DEVICES must be a comma-separated list of GPU indices (got {gpu_raw!r})") from None
 if not gpu_list:
     raise SystemExit("GPU_DEVICES must list at least one GPU index")
-if has_tp and len(gpu_list) != profile["tp"]:
-    raise SystemExit(f"profile requires tp={profile['tp']} GPU(s), got GPU_DEVICES={gpu_raw!r}")
+if has_tp:
+    expected_gpus = profile["tp"] * replicas
+    if len(gpu_list) != expected_gpus:
+        raise SystemExit(f"profile requires {expected_gpus} GPU(s) (replicas={replicas}, tp={profile['tp']}), got GPU_DEVICES={gpu_raw!r}")
+if profile.get("persistent_cache") and replicas > 1:
+    raise SystemExit("profile persistent_cache is not supported with multi-replica data parallelism")
 if profile.get("persistent_cache"):
     cache_root = path("PERSISTENT_CACHE_DIR", "../strata-kv-caches")
     env.update(STRATA_PERSISTENT_CACHE_DIR=cache_root,
@@ -137,6 +146,25 @@ cfg = {"exe": engine, "args": args, "cwd": str(SOURCE), "tokenizer": str(Path(pa
        "parallel": 1, "host": os.environ.get("HOST", "127.0.0.1"),
        "port": int(os.environ.get("PORT", "3893")), "fit_max_tokens": False, "env": env,
        "log": str(runtime / (profile_name + ".engine.log"))}
+if replicas > 1:
+    per_replica = len(gpu_list) // replicas
+    host_cores_raw = os.environ.get("REPLICA_HOST_CORES", "").strip()
+    host_cores = [x.strip() for x in host_cores_raw.split(",") if x.strip()] if host_cores_raw else []
+    if host_cores and len(host_cores) != replicas:
+        raise SystemExit(f"REPLICA_HOST_CORES must list {replicas} values (got {host_cores_raw!r})")
+    rep_entries = []
+    for i in range(replicas):
+        entry = {"gpus": gpu_list[i * per_replica:(i + 1) * per_replica]}
+        if host_cores:
+            entry["args"] = ["--host-core", host_cores[i]]
+        rep_entries.append(entry)
+    cfg["replicas"] = rep_entries
+    if "replica_shared_arena" in profile:
+        cfg["replica_shared_arena"] = bool(profile["replica_shared_arena"])
+    if "replica_cpus" in profile:
+        cfg["replica_cpus"] = bool(profile["replica_cpus"])
+    if "replica_cpu_stripe" in profile:
+        cfg["replica_cpu_stripe"] = bool(profile["replica_cpu_stripe"])
 if has_split:
     cfg["layer_split"] = profile["layer_split"]
 if "drafting" in profile:

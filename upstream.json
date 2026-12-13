@@ -8,7 +8,8 @@
     "patches/sm75-cuda-and-hc-native-kernels.patch",
     "patches/nvlink-tp2-engine.patch",
     "patches/multi-rank-session-persistence.patch",
-    "patches/automatic-persistent-prefix-cache.patch"
+    "patches/automatic-persistent-prefix-cache.patch",
+    "patches/multi-replica-numa-shared-arena.patch"
   ],
   "dependencies": [],
   "build": {

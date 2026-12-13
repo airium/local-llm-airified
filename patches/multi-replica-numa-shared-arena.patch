@@ -1,0 +1,437 @@
+diff --git a/engine/include/strata/kernels/cpu/pool.hpp b/engine/include/strata/kernels/cpu/pool.hpp
+index df88ec0d0..f7565f7e3 100644
+--- a/engine/include/strata/kernels/cpu/pool.hpp
++++ b/engine/include/strata/kernels/cpu/pool.hpp
+@@ -113,6 +113,8 @@ double container_cpu_quota();
+ enum class HostCore { First, Last, Sibling };
+ void set_host_core(HostCore where);
+ HostCore host_core_setting();
++void set_host_core_cpu(int cpu);
++int host_core_cpu_setting();
+ 
+ /// `--pool-cores LIST` / STRATA_POOL_CORES / the config's "pool_cores" (experimental, off by default): pin the pool's
+ /// workers to exactly these logical processors, in this order, instead of one per physical core.  An empty list (the
+diff --git a/engine/src/core/expert_source.cpp b/engine/src/core/expert_source.cpp
+index 2f02014a7..fe1e99a60 100644
+--- a/engine/src/core/expert_source.cpp
++++ b/engine/src/core/expert_source.cpp
+@@ -6892,8 +6892,8 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
+     NumaComplementPlacement numa_arena;
+     const auto& numa_plan = strata::kernels::cpu::active_numa_split();
+     if (numa_plan.on && !numa_plan.test && numa_plan.slices == 4) {
+-        if (!lay.native || !from_gguf || by_need || !shared_arena_file.empty() || arena_mmap) {
+-            err = "four-node arena placement requires a private native GGUF arena (no mmap/shared/pin-by-need)";
++        if (!lay.native || !from_gguf || by_need || arena_mmap) {
++            err = "four-node arena placement requires a native GGUF arena (no mmap/pin-by-need)";
+             return false;
+         }
+         std::vector<uint64_t> offsets((size_t) (n_layers * n_expert)), blobs, roles;
+diff --git a/engine/src/core/pinned.cu b/engine/src/core/pinned.cu
+index 89fb878f2..3417663c0 100644
+--- a/engine/src/core/pinned.cu
++++ b/engine/src/core/pinned.cu
+@@ -42,6 +42,8 @@
+ #include <windows.h>
+ #else
+ #include <fcntl.h>
++#include <signal.h>
++#include <sys/file.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+ #ifdef __linux__
+@@ -163,8 +165,7 @@ void* reserve(uint64_t bytes, PageBacking& got, std::string& note, const std::st
+     mapping_base = nullptr;
+     mapping_bytes = 0;
+ #if defined(__linux__)
+-    if (normal_pages) {
+-        if (!shared_file.empty()) { note = "NUMA first-touch requires a private arena"; return nullptr; }
++    if (normal_pages && shared_file.empty()) {
+         void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+         if (p == MAP_FAILED) { note = "NUMA anonymous mmap failed"; return nullptr; }
+         if (madvise(p, bytes, MADV_NOHUGEPAGE) != 0) {
+@@ -345,6 +346,13 @@ void* reserve(uint64_t bytes, PageBacking& got, std::string& note, const std::st
+             note = "cannot open shared arena " + shared_file + ": " + std::strerror(errno);
+             return nullptr;
+         }
++#ifdef __linux__
++        // Serialize header initialization and non-NUMA tmpfs fallocate across concurrent replicas so no
++        // follower races mmap/cudaHostRegister against a partially allocated tmpfs file.
++        while (flock(fd, LOCK_EX) != 0) {
++            if (errno != EINTR) break;
++        }
++#endif
+         struct stat st{};
+         if (fstat(fd, &st) != 0) {
+             const int e = errno;
+@@ -445,28 +453,51 @@ void* reserve(uint64_t bytes, PageBacking& got, std::string& note, const std::st
+                                std::to_string((unsigned long long) (room >> 20)) + " MiB are free (2 GiB are kept back)";
+                         return nullptr;
+                     }
++                    if (sf.f_blocks > 0) {
++                        const uint64_t tmpfs_avail = (uint64_t) sf.f_bavail * (uint64_t) sf.f_bsize;
++                        if (need > tmpfs_avail) {
++                            close(fd);
++                            note = "not enough tmpfs space for the shared arena " + shared_file + ": it needs " +
++                                   std::to_string((unsigned long long) (need >> 20)) + " MiB more and " +
++                                   std::to_string((unsigned long long) (tmpfs_avail >> 20)) + " MiB are available";
++                            return nullptr;
++                        }
++                    }
+                 }
+-                const int fe = posix_fallocate(fd, 0, (off_t) file_bytes);
+-                if (fe != 0 && fe != EOPNOTSUPP && fe != EINVAL) {
+-                    close(fd);
+-                    note = "not enough room for the shared arena " + shared_file + " (" +
+-                           std::to_string((unsigned long long) (file_bytes >> 20)) + " MiB): " + std::strerror(fe);
+-                    return nullptr;
++                // When normal_pages (4-node NUMA first-touch) is requested, skip posix_fallocate because
++                // fallocate allocates all tmpfs pages on the caller's single NUMA node before mbind/first_touch.
++                if (!normal_pages) {
++                    const int fe = posix_fallocate(fd, 0, (off_t) file_bytes);
++                    if (fe != 0 && fe != EOPNOTSUPP && fe != EINVAL) {
++                        close(fd);
++                        note = "not enough room for the shared arena " + shared_file + " (" +
++                               std::to_string((unsigned long long) (file_bytes >> 20)) + " MiB): " + std::strerror(fe);
++                        return nullptr;
++                    }
+                 }
+             }
+         }
+ #endif
+         void* map = mmap(nullptr, (size_t) file_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+         const int e = errno;
++#ifdef __linux__
++        // Explicitly release flock before close(): mmap(MAP_SHARED) retains a reference to the open
++        // file description, so close(fd) alone would keep LOCK_EX held until munmap()!
++        (void) flock(fd, LOCK_UN);
++#endif
+         close(fd);
+         if (map == MAP_FAILED) {
+             note = "cannot map shared arena " + shared_file + ": " + std::strerror(e);
+             return nullptr;
+         }
++#ifdef __linux__
++        if (normal_pages) (void) madvise(map, (size_t) file_bytes, MADV_NOHUGEPAGE);
++#endif
+         mapping_base = map;
+         mapping_bytes = file_bytes;
+         got = PageBacking::NormalPages;
+-        note = "MAP_SHARED file " + shared_file + " (pack hash checked)";
++        note = normal_pages ? ("4 KiB MAP_SHARED file " + shared_file + " for NUMA expert-row placement")
++                            : ("MAP_SHARED file " + shared_file + " (pack hash checked)");
+         return (uint8_t*) map + kSharedArenaHeaderBytes;
+     }
+ 
+@@ -1109,15 +1140,69 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
+     }
+ 
+     if (base && first_touch) {
++#if defined(__linux__)
++        if (shared_state != nullptr) {
++            // Shared NUMA arena: elect one placement leader via SharedArenaHeader::reserved[1] so only
++            // the leader faults 4-node NUMA pages before any replica calls cudaHostRegister.
++            constexpr uint64_t kNumaPlaced = ~uint64_t{0};
++            std::atomic<uint64_t>* place_state = shared_state + 1;
++            const uint64_t me = (uint64_t) getpid();
++            bool place_leader = false;
++            const auto t_wait = std::chrono::steady_clock::now();
++            for (;;) {
++                uint64_t cur = place_state->load(std::memory_order_acquire);
++                if (cur == kNumaPlaced) break;
++                if (cur == 0 || cur == me) {
++                    if (place_state->compare_exchange_strong(cur, me, std::memory_order_acq_rel)) {
++                        place_leader = true;
++                        break;
++                    }
++                    continue;
++                }
++                const bool alive = (kill((pid_t) cur, 0) == 0 || errno != ESRCH);
++                if (!alive) {
++                    if (place_state->compare_exchange_strong(cur, me, std::memory_order_acq_rel)) {
++                        place_leader = true;
++                        break;
++                    }
++                    continue;
++                }
++                if (std::chrono::steady_clock::now() - t_wait > std::chrono::minutes(15)) {
++                    munmap(mapping_base, mapping_bytes);
++                    mapping_base = nullptr; mapping_bytes = 0; base = nullptr; shared_state = nullptr;
++                    note = "timed out waiting for shared arena NUMA placement";
++                    return;
++                }
++                std::this_thread::sleep_for(std::chrono::milliseconds(50));
++            }
++            if (place_leader) {
++                try {
++                    first_touch((uint8_t*) base, bytes);
++                } catch (const std::exception& error) {
++                    place_state->store(0, std::memory_order_release);
++                    munmap(mapping_base, mapping_bytes);
++                    mapping_base = nullptr; mapping_bytes = 0; base = nullptr; shared_state = nullptr;
++                    note = std::string("NUMA first-touch failed: ") + error.what();
++                    return;
++                }
++                place_state->store(kNumaPlaced, std::memory_order_release);
++            }
++        } else {
++            try { first_touch((uint8_t*) base, bytes); }
++            catch (const std::exception& error) {
++                munmap(mapping_base, mapping_bytes);
++                mapping_base = nullptr; mapping_bytes = 0; base = nullptr;
++                note = std::string("NUMA first-touch failed: ") + error.what();
++                return;
++            }
++        }
++#else
+         try { first_touch((uint8_t*) base, bytes); }
+         catch (const std::exception& error) {
+-#if defined(__linux__)
+-            munmap(mapping_base, mapping_bytes);
+-            mapping_base = nullptr; mapping_bytes = 0; base = nullptr;
+-#endif
+             note = std::string("NUMA first-touch failed: ") + error.what();
+             return;
+         }
++#endif
+     } else {
+ #if defined(_WIN32)
+     // STRATA_NUMA_ARENA=1 places the slices first: the twin touches every page from node-pinned threads, so the
+diff --git a/engine/src/kernels/cpu/pool.cpp b/engine/src/kernels/cpu/pool.cpp
+index 96e0ea9ee..82124fc8b 100644
+--- a/engine/src/kernels/cpu/pool.cpp
++++ b/engine/src/kernels/cpu/pool.cpp
+@@ -110,10 +110,13 @@ constexpr uint64_t pack_head(uint32_t epoch, uint32_t n, uint32_t i) {
+ 
+ namespace {
+ std::atomic<int> g_host_core{(int) HostCore::First};
++std::atomic<int> g_host_core_cpu{-1};
+ }  // namespace
+ 
+ void set_host_core(HostCore where) { g_host_core.store((int) where); }
+ HostCore host_core_setting() { return (HostCore) g_host_core.load(); }
++void set_host_core_cpu(int cpu) { g_host_core_cpu.store(cpu); }
++int host_core_cpu_setting() { return g_host_core_cpu.load(); }
+ 
+ namespace {
+ std::vector<int> g_pool_cores;   // --pool-cores: set once at start-up, before the pool exists
+@@ -279,17 +282,28 @@ static void fill_plan_fields(CpuTopology& topo, bool skip_first) {
+ 
+ CpuTopology detect_cpu_topology(bool skip_first, PoolAffinity affinity) {
+     CpuTopology topo = detect_cpu_topology_impl(skip_first, affinity);
+-    // --host-core last: the host takes the last core, the workers the others (the first included)
+-    if (skip_first && host_core_setting() == HostCore::Last && !topo.is_hybrid && topo.host_core >= 0 &&
++    // --host-core <cpu>: pin the host to an explicit logical CPU (when allowed), moving any displaced default host
++    // back into worker_cores so replicas with striped cores can pin their host to their GPU's local NUMA node.
++    const int explicit_host = host_core_cpu_setting();
++    if (skip_first && explicit_host >= 0) {
++        if (explicit_host != topo.host_core) {
++            auto it = std::find(topo.worker_cores.begin(), topo.worker_cores.end(), explicit_host);
++            if (it != topo.worker_cores.end()) {
++                topo.worker_cores.erase(it);
++                if (topo.host_core >= 0) {
++                    topo.worker_cores.push_back(topo.host_core);
++                    std::sort(topo.worker_cores.begin(), topo.worker_cores.end());
++                }
++                topo.host_core = explicit_host;
++            }
++        }
++    } else if (skip_first && host_core_setting() == HostCore::Last && !topo.is_hybrid && topo.host_core >= 0 &&
+         !topo.worker_cores.empty()) {
+         const int last = topo.worker_cores.back();
+         topo.worker_cores.pop_back();
+         topo.worker_cores.insert(topo.worker_cores.begin(), topo.host_core);
+         topo.host_core = last;
+-    }
+-    // --host-core sibling: the host on its core's other hardware thread; the first logical processor stays to the
+-    // interrupts and to nothing else (a worker on it would share the host's core)
+-    if (skip_first && host_core_setting() == HostCore::Sibling && topo.host_sibling >= 0) {
++    } else if (skip_first && host_core_setting() == HostCore::Sibling && topo.host_sibling >= 0) {
+         topo.worker_cores.erase(std::remove(topo.worker_cores.begin(), topo.worker_cores.end(), topo.host_sibling),
+                                 topo.worker_cores.end());
+         topo.host_core = topo.host_sibling;
+diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
+index 313a6e555..53501d547 100644
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -4155,8 +4155,11 @@ int main(int argc, char** argv) {
+         }
+         else if (a == "--host-core") {
+             o.host_core = next("--host-core");
+-            if (o.host_core != "first" && o.host_core != "last" && o.host_core != "sibling") {
+-                std::fprintf(stderr, "strata generate: unknown --host-core value '%s' (expected first, last or sibling)\n",
++            const bool is_num = !o.host_core.empty() &&
++                                std::all_of(o.host_core.begin(), o.host_core.end(),
++                                            [](unsigned char c) { return std::isdigit(c) != 0; });
++            if (o.host_core != "first" && o.host_core != "last" && o.host_core != "sibling" && !is_num) {
++                std::fprintf(stderr, "strata generate: unknown --host-core value '%s' (expected first, last, sibling or a CPU id)\n",
+                              o.host_core.c_str());
+                 return 2;
+             }
+@@ -5035,7 +5038,9 @@ int main(int argc, char** argv) {
+         if (hc.empty())
+             if (const char* e = std::getenv("STRATA_HOST_CORE")) hc = e;
+         if (hc == "last") strata::kernels::cpu::set_host_core(strata::kernels::cpu::HostCore::Last);
+-        if (hc == "sibling") strata::kernels::cpu::set_host_core(strata::kernels::cpu::HostCore::Sibling);
++        else if (hc == "sibling") strata::kernels::cpu::set_host_core(strata::kernels::cpu::HostCore::Sibling);
++        else if (!hc.empty() && std::all_of(hc.begin(), hc.end(), [](unsigned char c) { return std::isdigit(c) != 0; }))
++            strata::kernels::cpu::set_host_core_cpu(std::atoi(hc.c_str()));
+     }
+     {   // --pool-cores / STRATA_POOL_CORES (experimental, off by default), before the pool is built.  A list that cannot be read is
+         // said and left out: the pool keeps its default placement (recommend, never force).
+diff --git a/terminal/serve/cpu_affinity.py b/terminal/serve/cpu_affinity.py
+index aa06a09bf..18a8acbc5 100644
+--- a/terminal/serve/cpu_affinity.py
++++ b/terminal/serve/cpu_affinity.py
+@@ -12,8 +12,20 @@ from pathlib import Path
+ import sys
+ 
+ 
++def _cpu_numa_node(cpu: int, sys_root: Path) -> int:
++    cpu_dir = sys_root / "devices/system/cpu" / f"cpu{cpu}"
++    try:
++        for entry in cpu_dir.iterdir():
++            name = entry.name
++            if name.startswith("node") and name[4:].isdigit():
++                return int(name[4:])
++    except OSError:
++        pass
++    return -1
++
++
+ def partition_cpu_sets(count: int, allowed: set[int], reserved: set[int] | None = None,
+-                       sys_root: Path = Path("/sys")) -> list[list[int]]:
++                       sys_root: Path = Path("/sys"), *, stripe_numa: bool = False) -> list[list[int]]:
+     if count < 1:
+         raise ValueError("the instance count must be positive")
+     if not allowed:
+@@ -39,6 +51,22 @@ def partition_cpu_sets(count: int, allowed: set[int], reserved: set[int] | None
+             f"{count} instances need at least {count} free physical cores, but only {len(available)} "
+             "are available; restart the managed instances together or expand the launcher's CPU set"
+         )
++    if stripe_numa:
++        by_node: dict[int, list[list[int]]] = {}
++        for siblings in available:
++            node = _cpu_numa_node(siblings[0], sys_root)
++            by_node.setdefault(node, []).append(siblings)
++        if len(by_node) >= 2 and -1 not in by_node and all(len(v) >= count for v in by_node.values()):
++            result = [[] for _ in range(count)]
++            for node in sorted(by_node):
++                ncores = by_node[node]
++                size, extra = divmod(len(ncores), count)
++                start = 0
++                for index in range(count):
++                    end = start + size + (index < extra)
++                    result[index].extend(cpu for siblings in ncores[start:end] for cpu in siblings)
++                    start = end
++            return [sorted(group) for group in result]
+     size, extra = divmod(len(available), count)
+     result, start = [], 0
+     for index in range(count):
+diff --git a/terminal/serve/numa_lifecycle.py b/terminal/serve/numa_lifecycle.py
+index 78d3af2ca..d1fbe3de5 100644
+--- a/terminal/serve/numa_lifecycle.py
++++ b/terminal/serve/numa_lifecycle.py
+@@ -287,7 +287,8 @@ def bootstrap(error_fd: int, plan: dict, args: list[str]) -> int:
+     os.set_inheritable(error_fd, False)  # EOF tells the API parent that native exec succeeded
+     try:
+         current = sorted(os.sched_getaffinity(0))
+-        if current != plan["inherited_affinity"]:
++        expected = plan.get("replica_cpus") or plan["inherited_affinity"]
++        if current != expected:
+             raise RuntimeError("explicit child CPU affinity conflicts with automatic NPS4; use CPU_NUMA_POLICY=off")
+         if sorted(effective_cpus()) != plan["cpus"]:
+             raise RuntimeError("cgroup CPU eligibility changed during launch; re-render configuration")
+@@ -303,7 +304,7 @@ def bootstrap(error_fd: int, plan: dict, args: list[str]) -> int:
+         reply = os.read(read, 8192); os.close(read)
+         if reply != b"OK\n":
+             raise RuntimeError(reply.decode("utf-8", "replace") or "numad guardian exited before registration")
+-        os.sched_setaffinity(0, plan["cpus"])
++        os.sched_setaffinity(0, plan.get("replica_cpus") or plan["cpus"])
+         os.execvpe(args[0], args, os.environ)
+     except BaseException as error:
+         try:os.write(error_fd, ("NPS4 startup failed: " + str(error)).encode())
+@@ -322,6 +323,11 @@ def guarded_popen(args, *, _controller: dict | None = None, **kw):
+     plan = {"owner": os.getpid(), "state_dir": str(state), "cpus": report["cpus"], "exe":str(Path(args[0]).resolve()),
+             "inherited_affinity": sorted(os.sched_getaffinity(0)), "pidfile": "/run/numad.pid",
+             "command": control_command() if daemon else []}
++    if env.get("STRATA_REPLICA_CPU_LIST"):
++        rcpus = sorted(cpu_list(env["STRATA_REPLICA_CPU_LIST"]))
++        # Only allow a replica subset that stays inside cgroup cpus and spans all 4 NUMA nodes.
++        if rcpus and set(rcpus) <= set(report["cpus"]) and all(set(rcpus) & set(n["cpus"]) for n in report["nodes"]):
++            plan["replica_cpus"] = rcpus
+     if _controller is not None:
+         plan.update(_controller)  # explicit dependency injection for process tests, never an environment override
+     if not plan["command"]:
+diff --git a/terminal/serve/replicas.py b/terminal/serve/replicas.py
+index 2efcad103..8094df2d1 100644
+--- a/terminal/serve/replicas.py
++++ b/terminal/serve/replicas.py
+@@ -272,14 +272,14 @@ def replica_cfg(cfg: dict, i: int, gpus: list[int]) -> dict:
+     return c
+ 
+ 
+-def cpu_sets(n: int, enabled: bool = True):
++def cpu_sets(n: int, enabled: bool = True, *, stripe_numa: bool = False):
+     """n disjoint sets of CPUs (whole physical cores, SMT siblings together), or None (off, not Linux, or the topology
+     cannot be read: the engines then share the cores as they would without replicas)."""
+     if not enabled or n < 2 or not hasattr(os, "sched_getaffinity"):
+         return None
+     try:
+         from serve.cpu_affinity import partition_cpu_sets
+-        return partition_cpu_sets(n, set(os.sched_getaffinity(0)))
++        return partition_cpu_sets(n, set(os.sched_getaffinity(0)), stripe_numa=stripe_numa)
+     except (ValueError, OSError, ImportError) as e:
+         print(f"[strata] replicas: no separate CPU cores ({e})", flush=True)
+         return None
+@@ -548,16 +548,21 @@ class ReplicaEngine:
+             pf_skew = pf_known and max(pf) > 1.05 * min(pf)
+             dec_skew = dec_known and max(dec) > 1.05 * min(dec)
+             opened = [k for k in alive if self.inflight[k] < caps[k]]
++            all_cold = all(got[k] == 0 for k in alive)
+             # Equal-capacity, equal-speed replicas keep their original routing, including prefix affinity.
++            # Never queue a cold prompt behind a busy replica when an idle slot exists; when all replicas
++            # are full on cold prompts, scale the load unit by prompt length so minor EWMA speed skew
++            # cannot pile every long prompt onto one replica.
+             heterogeneous = len(set(caps.values())) > 1 or pf_skew or dec_skew
+-            candidates = opened if heterogeneous and opened else alive
++            candidates = opened if (opened and (heterogeneous or all_cold)) else alive
++            load_unit = max(self.load_tokens, len(ids)) if (not opened and all_cold) else self.load_tokens
+             if pf_skew:
+                 fastest = max(pf)
+                 speed = {k: max(0.05, self.prefill_ewma[k] / fastest) for k in alive}
+-                cost = {k: (len(ids) - got[k]) / speed[k] + self.load_tokens * self.inflight[k] for k in candidates}
++                cost = {k: (len(ids) - got[k]) / speed[k] + load_unit * self.inflight[k] for k in candidates}
+                 k = min(candidates, key=lambda k: (cost[k], self.inflight[k], -speed[k], self.routed[k]))
+             else:
+-                cost = {k: (len(ids) - got[k]) + self.load_tokens * self.inflight[k] for k in candidates}
++                cost = {k: (len(ids) - got[k]) + load_unit * self.inflight[k] for k in candidates}
+                 # Decode rate is only an idle tie-breaker, not a proxy for prefill time.
+                 if not pf_known and dec_skew and all(self.inflight[k] == 0 for k in alive):
+                     k = min(candidates, key=lambda k: (cost[k], self.inflight[k], -self.decode_ewma[k], self.routed[k]))
+diff --git a/terminal/serve/server.py b/terminal/serve/server.py
+index 0409dea11..56f5c364d 100644
+--- a/terminal/serve/server.py
++++ b/terminal/serve/server.py
+@@ -9604,7 +9604,12 @@ def start_replicas(cfg: dict, groups: list[list[int]], exe: str, effort_end: lis
+     and CPU cores, started together; the ReplicaEngine in front spreads the requests."""
+     from serve import replicas as rp
+     n = len(groups)
+-    cpus = rp.cpu_sets(n, cfg.get("replica_cpus") is not False)
++    stripe_numa = bool(
++        cfg.get("replica_cpu_stripe")
++        or (cfg.get("env") or {}).get("STRATA_NUMA_SPLIT") == "4"
++        or str(os.environ.get("STRATA_REPLICA_CPU_STRIPE", "")).strip() == "1"
++    )
++    cpus = rp.cpu_sets(n, cfg.get("replica_cpus") is not False, stripe_numa=stripe_numa)
+     print(f"[strata] {n} replicas on the cards {' | '.join(','.join(map(str, g)) for g in groups)}"
+           f"{' (own CPU cores each)' if cpus else ''}: requests go to the least busy one, a conversation back to its own",
+           flush=True)
+@@ -9618,6 +9623,8 @@ def start_replicas(cfg: dict, groups: list[list[int]], exe: str, effort_end: lis
+         rc = rp.replica_cfg(cfg, i, groups[i])
+         if arena:
+             rc["args"] = list(rc["args"]) + ["--shared-expert-arena", arena]
++        if cpus and stripe_numa:
++            rc["env"] = {**(rc.get("env") or {}), "STRATA_REPLICA_CPU_LIST": ",".join(str(c) for c in cpus[i])}
+         try:
+             engines[i] = StrataEngine(exe, engine_args(rc, exe) + effort_end, cwd=rc.get("cwd"), log=rc.get("log"),
+                                       env=child_env(rc, offline=offline), lazy=lazy, cpus=cpus[i] if cpus else None,

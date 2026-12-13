@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-基于 [Strata](https://github.com/Niko1221/Strata) 的 Turing（`SM75`）本地 MoE 推理部署套件，支持内存专家卸载、针对 SM75 的 CUDA 内核优化、双卡 NVLink 张量并行（`--tp 2`）以及可跨重启的自动 `v2` 前缀复用。
+基于 [Strata](https://github.com/Niko1221/Strata) 的 Turing（`SM75`）本地 MoE 推理部署套件，支持内存专家卸载、针对 SM75 的 CUDA 内核优化、双卡 NVLink 张量并行（`--tp 2`）、四节点 NUMA 共享内存多副本数据并行（`DP=4`、`DP=2 × TP=2`）以及可跨重启的自动 `v2` 前缀复用。
 
 仓库根目录共享一份固定版本的引擎与补丁栈（`upstream.json`、`patches/`、`build.sh`），各硬件与并行拓扑方案独立存放在 [`routes/`](routes/) 下，并通过交互式入口 [`launcher.sh`](launcher.sh) 统一选择和启动。
 
@@ -12,24 +12,35 @@
 
 当前所有路线均面向 [OrcaRouter Qwen3.8-Flash-Next-Uncensored GGUF](https://huggingface.co/orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF)（**Q4_K_M**、262144 单元 INT8 KV、Strata **DFlash2** 草稿包 0.5 置信度），运行在 **22 GiB RTX 2080 Ti（SM75）** 与内存专家卸载环境中。
 
+### 单请求路线（1–2 张 GPU）
+
 | 路线 | GPU / 拓扑 | 并发 | 32K 代码 | 128K 代码 | 32K 文章 | 128K 文章 | 峰值显存 / 内存 | 详细指南 |
 | --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
 | **`qwen3.8fn-sm75-2gpu-tp2`** *（默认）* | 双卡 2080 Ti 22 GiB，NVLink `--tp 2` *（含层切分备选）* | 单请求 | **3333 / 121.25** | **3288 / 122.80** | **3412 / 106.34** | **3302 / 102.74** | 20.86 / 20.91 GiB · ~113 GiB | [README](routes/qwen3.8fn-sm75-2gpu-tp2/README.zh-CN.md) |
-| **`qwen3.8fn-sm75-1gpu`** | 单卡 2080 Ti 22 GiB，独立运行 | 单请求 | **1220.5 / 91.50** | **1185.9 / 91.78** | **1235.8 / 63.26** | **1190.2 / 76.78** | 20.86 GiB · ~112 GiB | [README](routes/qwen3.8fn-sm75-1gpu/README.zh-CN.md) |
+| **`qwen3.8fn-sm75-1gpu`** | 单卡 2080 Ti 22 GiB，独立运行 *（含 32K 预填充配置）* | 单请求 | **1220.5 / 91.50** | **1185.9 / 91.78** | **1235.8 / 63.26** | **1190.2 / 76.78** | 20.86 GiB · ~112 GiB | [README](routes/qwen3.8fn-sm75-1gpu/README.zh-CN.md) |
 
-单元格为 **预填充 / 解码 token/s**：**32768 或 131072 冷输入 token，1024 个自然输出 token**，贪心采样，正常 EOS，无前缀复用，不计模型加载和预热。预填充 = 输入 token 数 / 客户端首 token 时间；解码不计第一批流式输出。Strata 的 C++ 引擎版本号（`0.1.x`）与 GitHub 发布标签（`v0.2.x`）分开编号：[上游 `3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5) 位于 [`v0.2.29`](https://github.com/Niko1221/Strata/releases/tag/v0.2.29) 之后 62 个提交，引擎版本为 `0.1.78`。完整基线对比、缓存命中率与验证记录见各路线 README。
+### 多副本并发路线（4 张 GPU，共享四节点 NUMA 内存 arena）
+
+| 路线 | GPU / 拓扑 | 并发 | C=1 32K 代码（PP / TG） | C=2 32K · 128K（总 PP / 总 TG） | C=4 32K · 128K（耗时 · 总 PP · TG） | 峰值显存 / 内存 | 详细指南 |
+| --- | --- | --- | ---: | ---: | ---: | --- | --- |
+| **`qwen3.8fn-sm75-4gpu-dp4`** | 四卡 2080 Ti 22 GiB，`DP=4`（4× 单卡，无需 NVLink，32K 预填充） | **4 并发** | **1644.5 / 97.2** | **3335 / 160.8** · **3626 / 165.5** | **36.3 s**（6481 · **278.1**）· **89.9 s**（7098 · **288.0**） | 20.89 GiB/卡 · ~110 GiB | [README](routes/qwen3.8fn-sm75-4gpu-dp4/README.zh-CN.md) |
+| **`qwen3.8fn-sm75-4gpu-dp2-tp2`** | 四卡 2080 Ti 22 GiB，`DP=2 × TP=2`（两组 NVLink，16K 预填充） | **2 并发** | **3288.9 / 127.7** | **6327 / 236.3** · **6425 / 227.4** | **40.2 s**（4240 · 109.8×2）· **101.6 s**（5618 · 109.6×2） | 20.91 GiB/卡 · ~104 GiB | [README](routes/qwen3.8fn-sm75-4gpu-dp2-tp2/README.zh-CN.md) |
+
+若需要同时服务 3–4 路并发、追求最高总吞吐或四卡主机无 NVLink，优先选择 **`4gpu-dp4`**；若日常以 1–2 路为主且具备两组 NVLink、看重单请求极致首字与解码速度，优先选择 **`4gpu-dp2-tp2`**。
+
+单元格为 **预填充 / 解码 token/s**，条件为 **32768 或 131072 冷输入 token + 1024 个自然输出 token**（贪心采样、正常 EOS、无前缀复用、不计模型加载和预热）。四卡表中 `总 PP` 为整波输入 token 数 / TTFT 跨度，`总 TG` 为并发流式解码速率之和（`109.8×2` 表示 `DP=2` 每波 2 路在途）。Strata 的 C++ 引擎版本号（`0.1.x`）与 GitHub 发布标签（`v0.2.x`）分开编号：[上游 `3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5) 位于 [`v0.2.29`](https://github.com/Niko1221/Strata/releases/tag/v0.2.29) 之后 62 个提交，引擎版本为 `0.1.78`。完整基线对比、缓存命中率与验证记录见各路线 README。
 
 ## 假定环境
 
 | 项目 | 参考配置 |
 | --- | --- |
-| GPU | **22 GiB** RTX 2080 Ti（SM75）；`qwen3.8fn-sm75-2gpu-tp2` 的默认 `--tp 2` 需要 **NVLink**（`NV2`），无 NVLink 可选用内置层切分配置 |
+| GPU | **22 GiB** RTX 2080 Ti（SM75）；`2gpu-tp2` 与 `4gpu-dp2-tp2` 需要 **NVLink**（`NV2`），`4gpu-dp4`、`1gpu` 与层切分备选无需 NVLink |
 | PCIe | 每张显卡需完整 **PCIe 3.0 x16** 链路；专家经由 PCIe 从内存读取，更窄链路会显著降速 |
 | CPU | AMD EPYC 7B13，单路，**NPS4**；其他 x86-64 CPU 可用，但不启用[自动 EPYC/NPS4 布局](#自动-epycnps4-cpu-布局) |
-| 内存 | 参考主机 **256 GiB** DDR4-3200；PLE 表（32.8 GiB）驻留内存时，单个实例峰值约 **113 GiB** |
+| 内存 | 参考主机 **256 GiB** DDR4-3200；独立实例或四卡共享 arena 部署峰值约 **104–113 GiB**（四卡共享路线需 `/dev/shm` 至少余 **85 GiB**） |
 | 存储 | 模型分片与投影器约 **120 GB**，pack 约 1.5 GB，另加持久前缀预算（默认 64 GiB） |
 | 系统与工具链 | Linux x86-64（Ubuntu 26.04.1 LTS，NVIDIA 驱动 615.71.09），CUDA **13.4**、GCC **15.2**、CMake **4.2.3**、Ninja、Python **3.10+** |
-| Strata 基线 | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5)（引擎 `0.1.78`，`v0.2.29` 之后 62 个提交）加 [6 个模块化本地补丁](upstream.json)；ggml 与视觉塔均内置于 Strata |
+| Strata 基线 | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5)（引擎 `0.1.78`，`v0.2.29` 之后 62 个提交）加 [7 个模块化本地补丁](upstream.json)；ggml 与视觉塔均内置于 Strata |
 
 **普通 11 GiB 的 2080 Ti 未经验证。** 构建目标为 `75-real`；低于约 128 GiB 的内存未测试。
 
@@ -44,6 +55,7 @@
 | [多卡会话持久化](patches/multi-rank-session-persistence.patch) | 支持双卡 TP2（`tp2:0:48,0:48`）、层切分阶段与单卡（`0:48`）的 `v2` 原生 `SAVE`/`RESTORE`、DFlash2 环日志持久化、无竞争 TP2 块同步检查点、规范化索引器备用行导出及 `STRATA_SESSION_VERIFY=1`。 |
 | [自动持久前缀](patches/automatic-persistent-prefix-cache.patch) | 原子化、文件锁保护的跨重启前缀复用，支持 16K 分支检查点、LRU 淘汰、EOS 安全的 `DONE` 后收尾及有界图像线缆键。 |
 | [EPYC/NPS4 专家布局](patches/nps4-expert-row-placement.patch)、[服务生命周期](patches/epyc-nps4-service-lifecycle.patch) | 四节点 NUMA 专家行放置（4 KiB 页）与 CPU 线程绑定，带 cgroup 边界检查和专属 PID 的 `numad` 租约。 |
+| [多副本 NUMA 共享 arena](patches/multi-replica-numa-shared-arena.patch) | 100% 四节点 NUMA 放置的 `/dev/shm` 共享专家 arena（修复并行 `posix_fallocate` 与 `cudaHostRegister` 启动竞态）、跨四节点条带化副本线程池与数字 `--host-core`，以及冷提示均衡路由（`DP=4` 解码提升 2.2 倍、`DP=2 × TP=2` 突发耗时缩短 34%）。 |
 
 其中若干 SM75 算子是配置文件显式启用的改变舍入路径；整体请求输出与上游并非逐位一致。
 
@@ -123,6 +135,8 @@ bash launcher.sh --list                                       # 列出全部路�
 bash launcher.sh --route qwen3.8fn-sm75-2gpu-tp2 --print-config
 bash launcher.sh --route qwen3.8fn-sm75-2gpu-tp2 --gpu 0,1    # CLI 直接启动
 bash launcher.sh --route qwen3.8fn-sm75-1gpu --gpu 2 --port 3894
+bash launcher.sh --route qwen3.8fn-sm75-4gpu-dp4 --gpu 0,1,2,3 --port 3895
+bash launcher.sh --route qwen3.8fn-sm75-4gpu-dp2-tp2 --gpu 0,1,2,3 --port 3896
 ```
 
 每条路线也可直接独立运行自身的 `serve.sh`：
@@ -149,7 +163,7 @@ bash routes/qwen3.8fn-sm75-1gpu/serve.sh --gpu 0 --port 3894
 | 设置 | 默认值 / 用途 |
 | --- | --- |
 | `PROFILE` | 路线 `route.json` 中的 `default_profile` |
-| `GPU_DEVICES` | 路线 `default_gpu_devices`（`2gpu-tp2` 为 `2,3`，`1gpu` 为 `0`）；**请改为你的物理 GPU 编号** |
+| `GPU_DEVICES` | 路线 `default_gpu_devices`（`2gpu-tp2` 为 `2,3`，`1gpu` 为 `0`，四卡路线为 `0,1,2,3`）；**请改为你的物理 GPU 编号** |
 | `HOST` / `PORT` | `127.0.0.1` / `3893` |
 | `SERVED_NAME` | `orcarouter-qwen3.8-flash-next-q4-k-m` |
 | `MODEL_ROOT` | 同级 `../models`；`TARGET_MODEL` 与 `MMPROJ` 可单独覆盖 |
@@ -159,6 +173,7 @@ bash routes/qwen3.8fn-sm75-1gpu/serve.sh --gpu 0 --port 3894
 | `PERSISTENT_CACHE_DIR` / `_GIB` / `_MIN_TOKENS` | 同级 `../strata-kv-caches` / `64` / `1024` |
 | `VISION_MODE` / `VISION_MAX_TOKENS` | 模板为 `cpu`（可选 `off`、`cpu`、`gpu`）/ `auto`（CPU 1024，GPU 4096） |
 | `STRATA_HOST_CORE` / `STRATA_POOL_CORES` | 可选的显式 CPU 核心绑定（同机并发运行多条路线时用于无重叠绑核） |
+| `REPLICA_HOST_CORES` | 可选的四卡路线每副本 `--host-core` 逗号列表（对齐各卡本地 PCIe NUMA 节点） |
 
 ## 共享能力
 

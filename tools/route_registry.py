@@ -50,19 +50,25 @@ def describe_profile(profile_path: Path) -> dict:
     """Return compact metadata for one profile JSON file."""
     data = json.loads(profile_path.read_text(encoding="utf-8"))
     bits: list[str] = []
+    replicas = data.get("replicas")
+    if isinstance(replicas, int) and replicas > 1:
+        bits.append(f"DP={replicas}")
     if "tp" in data:
         tp = data["tp"]
-        bits.append("1 GPU" if tp == 1 else f"TP={tp}")
+        bits.append("1 GPU" if tp == 1 and not replicas else f"TP={tp}")
     elif "layer_split" in data:
         split = data["layer_split"]
         bits.append(f"layer-split={split}")
     if "prefill" in data:
         bits.append(f"prefill {data['prefill']}")
+    if data.get("replica_shared_arena"):
+        bits.append("shared-arena")
     if data.get("trim_stage_weights"):
         bits.append("trim-weights")
     if data.get("environment", {}).get("STRATA_HC_NATIVE") == "1":
         bits.append("native-HC")
-    bits.append("persistent" if data.get("persistent_cache") else "ephemeral")
+    if not replicas or replicas == 1:
+        bits.append("persistent" if data.get("persistent_cache") else "ephemeral")
     return {
         "name": profile_path.stem,
         "path": str(profile_path),

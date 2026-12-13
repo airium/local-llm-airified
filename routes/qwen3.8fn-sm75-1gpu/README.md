@@ -49,6 +49,16 @@ output tokens** (greedy, normal EOS, no prefix reuse, warm-up excluded).
   (with 72.0 GiB host RAM free and 0 swap across both resident instances). `32k-prose` ran while
   GPUs 0/1 were idle and reflects lower DFlash2 acceptance (`62.5%` vs. `67.7%`) and initial
   adaptive-cache warm-up (`34.4` vs. `29.5 ms/window`).
+- **Optional 32K prefill chunking (`…-32k-hcnative-persistent`):** Strata's `auto` heuristic caps
+  prefill chunks at `8192` tokens on SM75 (`cc < 8.0`). Explicitly setting `--prefill 32768` borrows
+  `2,654` of the `4,038` expert slots (`8.08 GiB` of `12.31 GiB`) during prefill and leaves
+  `777–861 MiB` VRAM free (`21,394 MiB` peak). Measured on a single 22 GiB replica in our 4-GPU
+  Stage 3 study (16 striped cores, shared arena), `--prefill 32768` raised cold prefill to
+  **1,644.5 / 97.2 tok/s** (32K code) and **1,680.7 / 76.3 tok/s** (32K prose), **1,813–1,821 tok/s**
+  prefill at 128K (two active replicas), and passed a full-window **260,651-token** needle check
+  (`1,796.4 tok/s` native prefill, `ORBIT-9421` recovered verbatim). Because standalone 64-core
+  single-card runs were not separately re-timed across all eight cells, `auto` remains this route's
+  default while the `32k` profiles are included ready to select.
 - **Persistence status:** The `-persistent` profile uses the engine's native `v2` single-stage
   (`0:48`) codec; the Stage 1 matrix above ran cold (`--prompt-cache 0`), so single-GPU restart
   reuse has not been separately re-timed on this route.
@@ -86,3 +96,5 @@ All profiles live in [`profiles/`](profiles/):
 | --- | --- |
 | `…-sm75-1gpu-auto-persistent` (**default**) | Single 22 GiB SM75 card, `auto` prefill (`8192` tokens), native HC reads, SM75 kernels, persistent `v2` prefixes. |
 | `…-sm75-1gpu-auto` | Same single-card SM75 route without automatic disk prefix snapshots. |
+| `…-sm75-1gpu-32k-hcnative-persistent` | Single 22 GiB SM75 card with explicit `--prefill 32768` (+35–53% prefill, 262K verified at `21,394 MiB` peak VRAM) and persistent `v2` prefixes. |
+| `…-sm75-1gpu-32k-hcnative` | Same 32K-prefill single-card SM75 profile without automatic disk prefix snapshots. |

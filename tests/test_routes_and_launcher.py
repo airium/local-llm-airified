@@ -25,16 +25,34 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             and k not in ("PROFILE", "GPU_DEVICES", "HOST", "PORT", "CONFIG_FILE", "ROUTE_DIR", "ROUTE_ID", "RUNTIME_DIR")
         }
 
-    def test_discovers_both_routes_and_validates_metadata(self):
+    def test_discovers_all_routes_and_validates_metadata(self):
         routes = route_registry.discover_routes(ROOT)
         ids = [r["id"] for r in routes]
-        self.assertEqual(ids, ["qwen3.8fn-sm75-2gpu-tp2", "qwen3.8fn-sm75-1gpu"])
+        self.assertEqual(
+            ids,
+            [
+                "qwen3.8fn-sm75-2gpu-tp2",
+                "qwen3.8fn-sm75-1gpu",
+                "qwen3.8fn-sm75-4gpu-dp4",
+                "qwen3.8fn-sm75-4gpu-dp2-tp2",
+            ],
+        )
         by_id = {r["id"]: r for r in routes}
         self.assertEqual(by_id["qwen3.8fn-sm75-2gpu-tp2"]["gpus"], 2)
         self.assertEqual(by_id["qwen3.8fn-sm75-1gpu"]["gpus"], 1)
+        self.assertEqual(by_id["qwen3.8fn-sm75-4gpu-dp4"]["gpus"], 4)
+        self.assertEqual(by_id["qwen3.8fn-sm75-4gpu-dp2-tp2"]["gpus"], 4)
         self.assertEqual(
             by_id["qwen3.8fn-sm75-1gpu"]["profiles"][0]["name"],
             "q4km-int8kv-256k-dflash2-sm75-1gpu-auto-persistent",
+        )
+        self.assertEqual(
+            by_id["qwen3.8fn-sm75-4gpu-dp4"]["profiles"][0]["name"],
+            "q4km-int8kv-256k-dflash2-sm75-dp4-32k-hcnative-shared",
+        )
+        self.assertEqual(
+            by_id["qwen3.8fn-sm75-4gpu-dp2-tp2"]["profiles"][0]["name"],
+            "q4km-int8kv-256k-dflash2-sm75-dp2-tp2-16k-hcnative-shared",
         )
 
     def test_launcher_list_text_and_json(self):
@@ -44,13 +62,23 @@ class RouteRegistryAndLauncher(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("qwen3.8fn-sm75-2gpu-tp2", res.stdout)
         self.assertIn("qwen3.8fn-sm75-1gpu", res.stdout)
+        self.assertIn("qwen3.8fn-sm75-4gpu-dp4", res.stdout)
+        self.assertIn("qwen3.8fn-sm75-4gpu-dp2-tp2", res.stdout)
 
         res_json = subprocess.run(
             ["bash", str(ROOT / "launcher.sh"), "--list", "--json"], env=env, capture_output=True, text=True
         )
         self.assertEqual(res_json.returncode, 0, res_json.stderr)
         payload = json.loads(res_json.stdout)
-        self.assertEqual([r["id"] for r in payload["routes"]], ["qwen3.8fn-sm75-2gpu-tp2", "qwen3.8fn-sm75-1gpu"])
+        self.assertEqual(
+            [r["id"] for r in payload["routes"]],
+            [
+                "qwen3.8fn-sm75-2gpu-tp2",
+                "qwen3.8fn-sm75-1gpu",
+                "qwen3.8fn-sm75-4gpu-dp4",
+                "qwen3.8fn-sm75-4gpu-dp2-tp2",
+            ],
+        )
 
     def test_launcher_non_tty_without_args_exits_cleanly(self):
         env = self._clean_env()
@@ -109,7 +137,128 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                 text=True,
             )
             self.assertNotEqual(bad.returncode, 0)
-            self.assertIn("requires tp=1 GPU(s)", bad.stderr)
+            self.assertIn("requires 1 GPU(s)", bad.stderr)
+
+    def test_4gpu_dp4_and_dp2_tp2_rendering_and_validation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            env = self._clean_env()
+            env.update(
+                CONFIG_FILE="/dev/null",
+                PYTHON_BIN=sys.executable,
+                RUNTIME_DIR=str(Path(temp) / "rt"),
+                CPU_NUMA_POLICY="off",
+                REPLICA_HOST_CORES="0,20,40,60",
+            )
+            r_dp4 = subprocess.run(
+                [
+                    "bash",
+                    str(ROOT / "launcher.sh"),
+                    "--route",
+                    "qwen3.8fn-sm75-4gpu-dp4",
+                    "--gpu",
+                    "3,2,1,0",
+                    "--port",
+                    "3895",
+                    "--print-config",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_dp4.returncode, 0, r_dp4.stderr)
+            c4 = json.loads(r_dp4.stdout)
+            self.assertEqual(c4["gpu"], [3, 2, 1, 0])
+            self.assertEqual(c4["port"], 3895)
+            self.assertTrue(c4["replica_shared_arena"])
+            self.assertTrue(c4["replica_cpus"])
+            self.assertTrue(c4["replica_cpu_stripe"])
+            self.assertEqual(c4["args"][c4["args"].index("--prefill") + 1], "32768")
+            self.assertEqual(c4["args"][c4["args"].index("--ple-io") + 1], "mmap")
+            self.assertNotIn("--tp", c4["args"])
+            self.assertEqual(
+                c4["replicas"],
+                [
+                    {"gpus": [3], "args": ["--host-core", "0"]},
+                    {"gpus": [2], "args": ["--host-core", "20"]},
+                    {"gpus": [1], "args": ["--host-core", "40"]},
+                    {"gpus": [0], "args": ["--host-core", "60"]},
+                ],
+            )
+
+            # Wrong GPU count is rejected.
+            bad_gpu = subprocess.run(
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-4gpu-dp4", "--gpu", "0,1", "--print-config"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad_gpu.returncode, 0)
+            self.assertIn("requires 4 GPU(s)", bad_gpu.stderr)
+
+            # Wrong REPLICA_HOST_CORES length is rejected.
+            bad_cores = subprocess.run(
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-4gpu-dp4", "--print-config"],
+                env={**env, "REPLICA_HOST_CORES": "0,20"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad_cores.returncode, 0)
+            self.assertIn("REPLICA_HOST_CORES must list 4", bad_cores.stderr)
+
+            # DP=2 x TP=2 pairs GPUs [0,1] and [2,3] with --tp 2 and peer head split.
+            r_dp2 = subprocess.run(
+                [
+                    "bash",
+                    str(ROOT / "launcher.sh"),
+                    "--route",
+                    "qwen3.8fn-sm75-4gpu-dp2-tp2",
+                    "--gpu",
+                    "0,1,2,3",
+                    "--port",
+                    "3896",
+                    "--print-config",
+                ],
+                env={**env, "REPLICA_HOST_CORES": "48,8"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_dp2.returncode, 0, r_dp2.stderr)
+            c2 = json.loads(r_dp2.stdout)
+            self.assertEqual(c2["args"][c2["args"].index("--tp") + 1], "2")
+            self.assertEqual(c2["args"][c2["args"].index("--prefill") + 1], "16384")
+            self.assertEqual(c2["args"][c2["args"].index("--ple-io") + 1], "mmap")
+            self.assertEqual(c2["env"]["STRATA_PEER_HEAD_SPLIT"], "1")
+            self.assertTrue(c2["replica_shared_arena"])
+            self.assertTrue(c2["replica_cpu_stripe"])
+            self.assertEqual(
+                c2["replicas"],
+                [
+                    {"gpus": [0, 1], "args": ["--host-core", "48"]},
+                    {"gpus": [2, 3], "args": ["--host-core", "8"]},
+                ],
+            )
+
+            # Multi-replica profile cannot enable persistent_cache.
+            fake_route = Path(temp) / "bad-route"
+            (fake_route / "profiles").mkdir(parents=True)
+            base = json.loads(
+                (ROOT / "routes/qwen3.8fn-sm75-4gpu-dp4/profiles/q4km-int8kv-256k-dflash2-sm75-dp4-32k-hcnative-shared.json").read_text()
+            )
+            base["persistent_cache"] = True
+            (fake_route / "profiles/bad-persist.json").write_text(json.dumps(base))
+            bad_p = subprocess.run(
+                [sys.executable, str(ROOT / "tools/render_config.py")],
+                env={
+                    **env,
+                    "ROUTE_DIR": str(fake_route),
+                    "PROFILE": "bad-persist",
+                    "GPU_DEVICES": "0,1,2,3",
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad_p.returncode, 0)
+            self.assertIn("persistent_cache is not supported", bad_p.stderr)
 
     def test_two_tier_config_inheritance_foreign_guard_and_per_route_manifest(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -200,7 +349,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
     def test_plain_menu_selects_route_profile_and_overrides(self):
         import contextlib, io
         routes = route_registry.discover_routes(ROOT)
-        # Pick route 2 (1gpu), pick profile 2 (non-persistent), cycle vision once (-> cpu), set gpu=2, start ('s').
+        # Pick route 2 (1gpu), pick profile 2 (32k non-persistent), cycle vision once (-> cpu), set gpu=2, start ('s').
         answers = iter(["2", "2", "v", "g", "2", "s"])
         with contextlib.redirect_stdout(io.StringIO()), mock.patch("builtins.input", side_effect=lambda _prompt="": next(answers)):
             cmd = launcher.run_plain_menu(ROOT, routes)
@@ -210,7 +359,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                 "bash",
                 str(ROOT / "routes/qwen3.8fn-sm75-1gpu/serve.sh"),
                 "--profile",
-                "q4km-int8kv-256k-dflash2-sm75-1gpu-auto",
+                "q4km-int8kv-256k-dflash2-sm75-1gpu-32k-hcnative",
                 "--vision",
                 "cpu",
                 "--gpu",

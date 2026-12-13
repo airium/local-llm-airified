@@ -4,8 +4,8 @@
 
 A [Strata](https://github.com/Niko1221/Strata)-based local inference deployment suite for
 mixture-of-experts models on Turing (`SM75`) GPUs with RAM expert offload, targeted SM75 CUDA
-optimizations, NVLink tensor parallelism (`--tp 2`), and automatic restart-surviving `v2` prefix
-reuse.
+optimizations, NVLink tensor parallelism (`--tp 2`), 4-node NUMA shared-arena multi-replica data
+parallelism (`DP=4`, `DP=2 × TP=2`), and automatic restart-surviving `v2` prefix reuse.
 
 The repository shares one pinned engine and patch stack at the root (`upstream.json`, `patches/`,
 `build.sh`) and organizes each hardware/topology deployment in its own folder under [`routes/`](routes/),
@@ -19,14 +19,28 @@ All routes currently target [OrcaRouter Qwen3.8-Flash-Next-Uncensored GGUF](http
 (**Q4_K_M**, 262144-cell INT8 KV, Strata **DFlash2** drafter at confidence 0.5) on **22 GiB RTX
 2080 Ti (SM75)** cards with CPU RAM expert offload.
 
+### Single-request routes (1–2 GPUs)
+
 | Route | GPUs / Topology | Concurrency | 32K code | 128K code | 32K prose | 128K prose | Peak VRAM / RAM | Guide |
 | --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
 | **`qwen3.8fn-sm75-2gpu-tp2`** *(default)* | 2× 2080 Ti 22 GiB, NVLink `--tp 2` *(layer-split fallbacks included)* | 1 req | **3333 / 121.25** | **3288 / 122.80** | **3412 / 106.34** | **3302 / 102.74** | 20.86 / 20.91 GiB · ~113 GiB | [README](routes/qwen3.8fn-sm75-2gpu-tp2/README.md) |
-| **`qwen3.8fn-sm75-1gpu`** | 1× 2080 Ti 22 GiB, standalone | 1 req | **1220.5 / 91.50** | **1185.9 / 91.78** | **1235.8 / 63.26** | **1190.2 / 76.78** | 20.86 GiB · ~112 GiB | [README](routes/qwen3.8fn-sm75-1gpu/README.md) |
+| **`qwen3.8fn-sm75-1gpu`** | 1× 2080 Ti 22 GiB, standalone *(32K prefill profiles included)* | 1 req | **1220.5 / 91.50** | **1185.9 / 91.78** | **1235.8 / 63.26** | **1190.2 / 76.78** | 20.86 GiB · ~112 GiB | [README](routes/qwen3.8fn-sm75-1gpu/README.md) |
 
-Cells show **prefill / decode tokens/s**: **32768 or 131072 cold input tokens, 1024 natural output
-tokens**, greedy sampling, normal EOS, no prefix reuse, model loading and a warm-up excluded.
-Prefill = input tokens / client time to first token; decode excludes the first streamed batch.
+### Concurrent multi-replica routes (4 GPUs, shared 4-node NUMA RAM arena)
+
+| Route | GPUs / Topology | Concurrency | C=1 32K code (PP / TG) | C=2 32K · 128K (agg PP / sum TG) | C=4 32K · 128K (wall · agg PP · TG) | Peak VRAM / RAM | Guide |
+| --- | --- | --- | ---: | ---: | ---: | --- | --- |
+| **`qwen3.8fn-sm75-4gpu-dp4`** | 4× 2080 Ti 22 GiB, `DP=4` (`4× 1 GPU`, no NVLink needed, 32K prefill) | **4 req** | **1644.5 / 97.2** | **3335 / 160.8** · **3626 / 165.5** | **36.3 s** (6481 · **278.1**) · **89.9 s** (7098 · **288.0**) | 20.89 GiB/GPU · ~110 GiB | [README](routes/qwen3.8fn-sm75-4gpu-dp4/README.md) |
+| **`qwen3.8fn-sm75-4gpu-dp2-tp2`** | 4× 2080 Ti 22 GiB, `DP=2 × TP=2` (two NVLink pairs, 16K prefill) | **2 req** | **3288.9 / 127.7** | **6327 / 236.3** · **6425 / 227.4** | **40.2 s** (4240 · 109.8×2) · **101.6 s** (5618 · 109.6×2) | 20.91 GiB/GPU · ~104 GiB | [README](routes/qwen3.8fn-sm75-4gpu-dp2-tp2/README.md) |
+
+Choose **`4gpu-dp4`** for 3–4 simultaneous streams, highest aggregate throughput, or 4-GPU hosts
+without NVLink; choose **`4gpu-dp2-tp2`** for 1–2 simultaneous streams with lowest per-request
+latency on two NVLink pairs.
+
+Cells show **prefill / decode tokens/s** for **32768 or 131072 cold input tokens and 1024 natural
+output tokens** (greedy sampling, normal EOS, no prefix reuse, model loading and warm-up excluded).
+In the 4-GPU table, `agg PP` is wave input tokens / TTFT wall span and `sum TG` is the sum of
+concurrent streaming decode rates (`109.8×2` denotes two in-flight requests per wave on `DP=2`).
 Strata versions its C++ engine (`0.1.x`) separately from its GitHub release tags (`v0.2.x`):
 [upstream `3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5)
 is 62 commits after [`v0.2.29`](https://github.com/Niko1221/Strata/releases/tag/v0.2.29) and reports
@@ -37,13 +51,13 @@ README.
 
 | Item | Reference configuration |
 | --- | --- |
-| GPUs | **22 GiB** RTX 2080 Ti card(s), SM75; **NVLink** (`NV2`) for `qwen3.8fn-sm75-2gpu-tp2`'s default `--tp 2` profile (layer-split fallback included for non-NVLink pairs) |
+| GPUs | **22 GiB** RTX 2080 Ti card(s), SM75; **NVLink** (`NV2`) for `2gpu-tp2` and `4gpu-dp2-tp2` (`4gpu-dp4`, `1gpu`, and layer-split fallback profiles do not require NVLink) |
 | PCIe | Full **PCIe 3.0 x16** per GPU; experts stream from RAM over PCIe, so narrower links reduce speed |
 | CPU | AMD EPYC 7B13, one socket, **NPS4**; other x86-64 CPUs work without [EPYC/NPS4 placement](#automatic-epycnps4-cpu-placement) |
-| RAM | **256 GiB** DDR4-3200 on the reference host; observed peak **~113 GiB** per running engine with the 32.8 GiB PLE table in RAM |
+| RAM | **256 GiB** DDR4-3200 on the reference host; observed peak **~104–113 GiB** per standalone or 4-GPU shared-arena deployment (ensure ≥**85 GiB** free in `/dev/shm` for 4-GPU shared-arena routes) |
 | Storage | ~**120 GB** for model shards + projector, 1.5 GB for the pack, plus persistent-prefix budget (64 GiB default) |
 | Host & toolchain | Linux x86-64 (Ubuntu 26.04.1 LTS, NVIDIA driver 615.71.09), CUDA **13.4**, GCC **15.2**, CMake **4.2.3**, Ninja, Python **3.10+** |
-| Strata base | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5) (engine `0.1.78`, 62 commits post-`v0.2.29`) + [6 modular local patches](upstream.json); ggml and vision tower vendored in Strata |
+| Strata base | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5) (engine `0.1.78`, 62 commits post-`v0.2.29`) + [7 modular local patches](upstream.json); ggml and vision tower vendored in Strata |
 
 **Ordinary 11 GiB 2080 Ti cards are not qualified.** The build targets `75-real`; RAM below about
 128 GiB is untested.
@@ -59,6 +73,7 @@ All routes share the root patch series ([patches/README.md](patches/README.md)):
 | [Multi-rank session persistence](patches/multi-rank-session-persistence.patch) | Version-2 native `SAVE`/`RESTORE` across TP2 ranks (`tp2:0:48,0:48`), layer-split stages, and single-GPU (`0:48`), plus DFlash2 ring-log persistence, race-free TP2 chunk-sync checkpoints, canonical spare-row export and `STRATA_SESSION_VERIFY=1`. |
 | [Automatic persistent prefixes](patches/automatic-persistent-prefix-cache.patch) | Atomic, file-locked restart-surviving prefix reuse with 16K branch checkpoints, LRU eviction, EOS-safe post-`DONE` finalization and bounded image wire keys. |
 | [EPYC/NPS4 expert placement](patches/nps4-expert-row-placement.patch), [service lifecycle](patches/epyc-nps4-service-lifecycle.patch) | Four-node NUMA expert-row placement (4 KiB pages) and CPU worker pinning with cgroup-bounded eligibility and owned-PID `numad` leases. |
+| [Multi-replica NUMA shared arena](patches/multi-replica-numa-shared-arena.patch) | 100% 4-node NUMA-placed `/dev/shm` shared expert arena (fixing parallel `posix_fallocate` vs. `cudaHostRegister` startup races), 4-node striped per-replica CPU pools with numeric `--host-core`, and balanced cold-prompt routing across replicas (+2.2× `DP=4` decode, −34% `DP=2 × TP=2` burst wall time). |
 
 Several SM75 operators are explicit rounding-changing choices enabled by profiles; whole requests are
 not bitwise identical to upstream.
@@ -143,6 +158,8 @@ bash launcher.sh --list                                       # list all routes,
 bash launcher.sh --route qwen3.8fn-sm75-2gpu-tp2 --print-config
 bash launcher.sh --route qwen3.8fn-sm75-2gpu-tp2 --gpu 0,1    # direct CLI launch
 bash launcher.sh --route qwen3.8fn-sm75-1gpu --gpu 2 --port 3894
+bash launcher.sh --route qwen3.8fn-sm75-4gpu-dp4 --gpu 0,1,2,3 --port 3895
+bash launcher.sh --route qwen3.8fn-sm75-4gpu-dp2-tp2 --gpu 0,1,2,3 --port 3896
 ```
 
 Every route also works standalone via its own entrypoint:
@@ -175,7 +192,7 @@ and NUMA lease records default to `runtime/routes/<route>/` unless `RUNTIME_DIR`
 | Setting | Default / purpose |
 | --- | --- |
 | `PROFILE` | Route's `default_profile` from `route.json` |
-| `GPU_DEVICES` | Route's `default_gpu_devices` (`2,3` for `2gpu-tp2`, `0` for `1gpu`); **set to your physical GPUs** |
+| `GPU_DEVICES` | Route's `default_gpu_devices` (`2,3` for `2gpu-tp2`, `0` for `1gpu`, `0,1,2,3` for 4-GPU routes); **set to your physical GPUs** |
 | `HOST` / `PORT` | `127.0.0.1` / `3893` |
 | `SERVED_NAME` | `orcarouter-qwen3.8-flash-next-q4-k-m` |
 | `MODEL_ROOT` | Sibling `../models`; `TARGET_MODEL` and `MMPROJ` override individual files |
@@ -185,6 +202,7 @@ and NUMA lease records default to `runtime/routes/<route>/` unless `RUNTIME_DIR`
 | `PERSISTENT_CACHE_DIR` / `_GIB` / `_MIN_TOKENS` | Sibling `../strata-kv-caches` / `64` / `1024` |
 | `VISION_MODE` / `VISION_MAX_TOKENS` | `cpu` in the template (`off`, `cpu` or `gpu`) / `auto` (1024 CPU, 4096 GPU) |
 | `STRATA_HOST_CORE` / `STRATA_POOL_CORES` | Optional explicit CPU pinning (e.g. disjoint cores when co-hosting two routes) |
+| `REPLICA_HOST_CORES` | Optional comma-separated per-replica `--host-core` CPU IDs for 4-GPU routes (matches each GPU's PCIe NUMA node) |
 
 ## Shared Capabilities
 
