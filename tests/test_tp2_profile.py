@@ -23,7 +23,7 @@ class Tp2Profile(unittest.TestCase):
         (self.root / "source/terminal/serve/server.py").write_text("")
         for name in ["render_config.py", "source_config.py"]:
             shutil.copy2(ROOT / "tools" / name, self.root / "tools" / name)
-        shutil.copytree(ROOT / "profiles", self.root / "profiles")
+        shutil.copytree(ROOT / "routes/qwen3.8fn-sm75-2gpu-tp2/profiles", self.root / "profiles")
         manifest = self.root / "upstream.json"
         manifest.write_text(json.dumps({"revision": "fixture", "path": str(self.root / "source")}))
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("STRATA_", "GGML_", "LLAMA_", "VISION_"))}

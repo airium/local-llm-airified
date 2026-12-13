@@ -11,7 +11,7 @@ class NativeHcProfile(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
         (self.root/'tools').mkdir();(self.root/'source').mkdir()
         for name in ['render_config.py','source_config.py']:shutil.copy2(ROOT/'tools'/name,self.root/'tools'/name)
-        shutil.copytree(ROOT/'profiles',self.root/'profiles')
+        shutil.copytree(ROOT/'routes/qwen3.8fn-sm75-2gpu-tp2/profiles',self.root/'profiles')
         manifest=self.root/'upstream.json';manifest.write_text(json.dumps({'revision':'fixture','path':str(self.root/'source')}))
         self.env={k:v for k,v in os.environ.items() if not k.startswith(('STRATA_','GGML_','LLAMA_'))}
         self.env.update(UPSTREAM_MANIFEST=str(manifest),STRATA_SOURCE_DIR=str(self.root/'source'),CPU_NUMA_POLICY='off',

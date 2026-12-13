@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve one portable profile plus explicit host environment into Strata JSON."""
+"""Resolve one portable route profile plus explicit host environment into Strata JSON."""
 import json
 import importlib.util
 import os
@@ -8,6 +8,7 @@ import sys
 from source_config import load_manifest, source_dir, terminal_dir
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_ROUTE = "qwen3.8fn-sm75-2gpu-tp2"
 _, selected_manifest = load_manifest()
 SOURCE = terminal_dir(source_dir(selected_manifest))
 
@@ -27,16 +28,42 @@ def integer(name, default, minimum=1):
     return value
 
 
-profile_name = os.environ.get("PROFILE", "q4km-int8kv-256k-dflash2-sm75-tp2-16k-hcnative-persistent")
+def resolve_route_context():
+    if os.environ.get("ROUTE_DIR"):
+        rdir = Path(os.environ["ROUTE_DIR"]).expanduser()
+        rdir = (ROOT / rdir).resolve() if not rdir.is_absolute() else rdir.resolve()
+        pdir = rdir / "profiles"
+    elif (ROOT / "profiles").is_dir():
+        rdir = None
+        pdir = ROOT / "profiles"
+    else:
+        rdir = ROOT / "routes" / DEFAULT_ROUTE
+        pdir = rdir / "profiles"
+    meta = None
+    if rdir is not None and (rdir / "route.json").is_file():
+        meta = json.loads((rdir / "route.json").read_text())
+    return rdir, pdir, meta
+
+
+route_dir, profiles_dir, route_meta = resolve_route_context()
+default_profile = (route_meta or {}).get(
+    "default_profile",
+    "q4km-int8kv-256k-dflash2-sm75-tp2-16k-hcnative-persistent",
+)
+profile_name = os.environ.get("PROFILE") or default_profile
 if "/" in profile_name or "\\" in profile_name:
     raise SystemExit("PROFILE must name a file in profiles/")
-profile = json.loads((ROOT / "profiles" / (profile_name + ".json")).read_text())
+profile_path = profiles_dir / (profile_name + ".json")
+if not profile_path.is_file():
+    raise SystemExit(f"Profile not found: {profile_path}")
+profile = json.loads(profile_path.read_text())
 model_root = Path(path("MODEL_ROOT", "../models"))
 first = path("TARGET_MODEL", str(model_root / "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF/Qwen3.8-Flash-Next-Uncensored-Q4_K_M-00001-of-00003.gguf"))
 pack = path("PACK_DIR", "runtime/packs/orca-q4_k_m")
 draft = path("DRAFT_PACK", "runtime/dflash2/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack")
 engine = path("SERVER_BIN", "build/sm75/strata")
-runtime = Path(path("RUNTIME_DIR", "runtime"))
+default_runtime = f"runtime/routes/{route_meta['id']}" if route_meta else "runtime"
+runtime = Path(path("RUNTIME_DIR", default_runtime))
 runtime.mkdir(parents=True, exist_ok=True)
 env = {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "LD_LIBRARY_PATH": path("ENGINE_LIBRARY_PATH", str(Path(engine).parent))}
 env.update(profile.get("environment", {}))
@@ -44,8 +71,8 @@ for key in [
     "STRATA_SM75_PERF", "STRATA_BF16_TC", "STRATA_BF16_TC_SCOPE",
     "STRATA_BF16_TC_WIDE_X", "STRATA_BF16_F32", "STRATA_BF16_F32_SCOPE", "STRATA_XN_F16",
     "STRATA_EXPERT_V2K", "STRATA_EXPERT_V2K_Q50", "STRATA_PF_HC_REGION",
-    "STRATA_TSUM", "STRATA_PA_V2T", "STRATA_AUX_CPUS", "STRATA_MANIFEST",
-    "STRATA_NUMA_SPLIT", "STRATA_POOL_SUMMARY",
+    "STRATA_TSUM", "STRATA_PA_V2T", "STRATA_AUX_CPUS", "STRATA_HOST_CORE", "STRATA_POOL_CORES",
+    "STRATA_MANIFEST", "STRATA_NUMA_SPLIT", "STRATA_POOL_SUMMARY",
     "STRATA_FUSE_CONVAB", "STRATA_FUSE_HITS", "STRATA_SM75_HEAD_PF",
     "STRATA_HC_NATIVE", "STRATA_HC_NATIVE_NO_BF16", "STRATA_QFUSE",
     "STRATA_ADAPT_LAG", "STRATA_ATTN_DAILY", "STRATA_B6_MMVQ_ROWS",
@@ -89,17 +116,27 @@ if has_tp:
         args.extend(["--tp", str(tp)])
 elif not has_split:
     raise SystemExit("profile must set tp or layer_split")
+default_gpus = (route_meta or {}).get("default_gpu_devices", "2,3")
+gpu_raw = os.environ.get("GPU_DEVICES") or default_gpus
+try:
+    gpu_list = [int(x.strip()) for x in gpu_raw.split(",") if x.strip()]
+except ValueError:
+    raise SystemExit(f"GPU_DEVICES must be a comma-separated list of GPU indices (got {gpu_raw!r})") from None
+if not gpu_list:
+    raise SystemExit("GPU_DEVICES must list at least one GPU index")
+if has_tp and len(gpu_list) != profile["tp"]:
+    raise SystemExit(f"profile requires tp={profile['tp']} GPU(s), got GPU_DEVICES={gpu_raw!r}")
 if profile.get("persistent_cache"):
     cache_root = path("PERSISTENT_CACHE_DIR", "../strata-kv-caches")
     env.update(STRATA_PERSISTENT_CACHE_DIR=cache_root,
                STRATA_PERSISTENT_CACHE_GIB=os.environ.get("PERSISTENT_CACHE_GIB", "64"),
                STRATA_PERSISTENT_CACHE_MIN_TOKENS=os.environ.get("PERSISTENT_CACHE_MIN_TOKENS", "1024"))
-cfg = {"exe":engine,"args":args,"cwd":str(SOURCE),"tokenizer":str(Path(pack)/"tokenizer"),
-       "model_name":os.environ.get("SERVED_NAME","orcarouter-qwen3.8-flash-next-q4-k-m"),
-       "gpu":[int(x) for x in os.environ.get("GPU_DEVICES","2,3").split(",")],"gpu_order":"as_given",
-       "parallel":1,"host":os.environ.get("HOST","127.0.0.1"),
-       "port":int(os.environ.get("PORT","3893")),"fit_max_tokens":False,"env":env,
-       "log":str(runtime/(profile_name+".engine.log"))}
+cfg = {"exe": engine, "args": args, "cwd": str(SOURCE), "tokenizer": str(Path(pack) / "tokenizer"),
+       "model_name": os.environ.get("SERVED_NAME", "orcarouter-qwen3.8-flash-next-q4-k-m"),
+       "gpu": gpu_list, "gpu_order": "as_given",
+       "parallel": 1, "host": os.environ.get("HOST", "127.0.0.1"),
+       "port": int(os.environ.get("PORT", "3893")), "fit_max_tokens": False, "env": env,
+       "log": str(runtime / (profile_name + ".engine.log"))}
 if has_split:
     cfg["layer_split"] = profile["layer_split"]
 if "drafting" in profile:
@@ -120,7 +157,7 @@ if cpu_module.is_file():
                    AIRIFIED_NPS4_STATE_DIR=str(runtime / "numa-lifecycle"))
     cfg["cpu_numa_policy"] = report
 else:
-    cfg["cpu_numa_policy"] = {"mode":cpu_mode,"enabled":False,"reason":"selected source lacks managed NUMA lifecycle support"}
+    cfg["cpu_numa_policy"] = {"mode": cpu_mode, "enabled": False, "reason": "selected source lacks managed NUMA lifecycle support"}
 if profile.get("persistent_cache"):
     cfg["slot_save_path"] = str(Path(cache_root) / "sessions")
 vision_mode = os.environ.get("VISION_MODE", "off").lower()
@@ -146,9 +183,9 @@ if vision_mode != "off":
         reserve = integer("VISION_VRAM_RESERVE_MIB", 700)
         args.extend(["--vram-reserve-mib", str(reserve)])
 if "--check" in sys.argv:
-    for p in [engine,first,pack,draft,cfg["tokenizer"],*env["LD_LIBRARY_PATH"].split(os.pathsep),str(SOURCE/"serve/server.py")]:
-        if not Path(p).exists():raise SystemExit("Missing runtime input: "+p)
+    for p in [engine, first, pack, draft, cfg["tokenizer"], *env["LD_LIBRARY_PATH"].split(os.pathsep), str(SOURCE / "serve/server.py")]:
+        if not Path(p).exists(): raise SystemExit("Missing runtime input: " + p)
     if vision_mode != "off":
         for p in [vision_bin, projector, libraries]:
-            if not Path(p).exists():raise SystemExit("Missing vision input: "+p)
-print(json.dumps(cfg,indent=2))
+            if not Path(p).exists(): raise SystemExit("Missing vision input: " + p)
+print(json.dumps(cfg, indent=2))

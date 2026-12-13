@@ -18,7 +18,10 @@ class ServeVisionArgument(unittest.TestCase):
             env.update(CONFIG_FILE=str(path), PYTHON_BIN=sys.executable, RUNTIME_DIR=str(Path(temp) / "runtime"),
                        PROFILE="q4km-int8kv-256k-dflash2-sm75-tcwide-c50-trim24-fused-hcnative-persistent",
                        GPU_DEVICES="2,3")
-            return subprocess.run(["bash", str(ROOT / "serve.sh"), *args], env=env, capture_output=True, text=True)
+            return subprocess.run(
+                ["bash", str(ROOT / "routes/qwen3.8fn-sm75-2gpu-tp2/serve.sh"), *args],
+                env=env, capture_output=True, text=True,
+            )
 
     def vision(self, *args, **kw):
         done = self.run_serve(*args, "--print-config", **kw)

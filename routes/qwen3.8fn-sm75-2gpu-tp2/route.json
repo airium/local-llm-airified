@@ -1,0 +1,12 @@
+{
+  "id": "qwen3.8fn-sm75-2gpu-tp2",
+  "order": 10,
+  "title": "Qwen3.8-Flash-Next · 2x 2080 Ti NVLink TP2",
+  "model": "OrcaRouter Qwen3.8-Flash-Next-Uncensored Q4_K_M (262K INT8 KV, DFlash2)",
+  "hardware": "2x RTX 2080 Ti 22 GiB (SM75, NVLink recommended; layer-split fallbacks included), >=128 GiB RAM",
+  "gpus": 2,
+  "concurrency": "1 request",
+  "default_gpu_devices": "2,3",
+  "default_profile": "q4km-int8kv-256k-dflash2-sm75-tp2-16k-hcnative-persistent",
+  "summary": "Peak single-request speed: 3288-3412 tok/s prefill, 102.7-122.8 tok/s decode, persistent v2 prefixes."
+}

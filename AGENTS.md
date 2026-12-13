@@ -3,11 +3,20 @@
 Portable rules for this repository. Host-specific deployment preferences belong in the
 operator's own workspace instructions (for example a parent directory's `AGENTS.md`).
 
-- Keep upstream in pinned `vendor/strata`; local engine changes are reviewed patch
-  files listed in `upstream.json`, not commits in the vendor history. Prepare
+- Keep upstream in pinned `vendor/strata`; local engine changes are shared reviewed
+  patch files listed in `upstream.json`, not commits in the vendor history. Prepare
   `vendor/strata` via `tools/setup_sources.py` as a shallow detached clone or linked
   worktree; keep the pin in `upstream.json` only (Strata 0.1.78 vendors its own ggml
   and vision tower, so no external `llama.cpp` checkout is required).
+- Organize each hardware/model/topology deployment as a flattened directory under
+  `routes/<route-id>/` (`route.json`, `serve.sh`, `profiles/`, `config.example.env`,
+  `README.md`, `README.zh-CN.md`), managed by root `launcher.sh`. Keep `patches/`
+  and `upstream.json` shared at the repo root; only add a per-route `upstream.json`
+  override when a route genuinely requires a different Strata revision or patch set.
+- Preserve two-tier config inheritance (optional root `config.env` -> optional
+  `routes/<route>/config.env` -> caller env / CLI flags) and explicit `CONFIG_FILE`
+  isolation for experiments and tests. Keep ignored per-route configs and runtime
+  state out of Git.
 - Build and patch helpers must reject unexpected revisions or conflicts without
   resetting, cleaning or staging unrelated vendor edits. Preserve explicit host
   overrides, checkpoints and caches. Refresh stale generated CMake paths after moves.

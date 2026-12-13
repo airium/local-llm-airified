@@ -1,7 +1,7 @@
 # Development
 
-How this wrapper changes the pinned engine, and how to run engine experiments without disturbing a
-deployment. Deployment itself is in the [README](../README.md).
+How this wrapper changes the pinned engine, organizes deployment routes under `routes/`, and runs
+engine experiments without disturbing a deployment. Deployment itself is in the [README](../README.md).
 
 ## Repository model
 
@@ -20,12 +20,33 @@ deployment. Deployment itself is in the [README](../README.md).
 - Upstream separates C++/CUDA engine sources under `vendor/strata/engine/` and the Python server,
   packing tools and vision reader under `vendor/strata/terminal/`; `tools/source_config.py`
   resolves both via `--engine` and `--terminal`.
-- Local engine changes are patch files in `patches/`, applied in the order `upstream.json` lists, on
-  top of its exact `revision`. [patches/README.md](../patches/README.md) describes each one.
+- Local engine changes are shared patch files in `patches/`, applied in the order `upstream.json`
+  lists, on top of its exact `revision`. [patches/README.md](../patches/README.md) describes each one.
 - `build.sh` verifies the revision and applies only the declared series. Conflicting or undeclared
   edits are preserved and reported, never reset. `build/sm75/BUILD.json` records source, patch and
   payload hashes.
+- Deployment recipes live one level deep under `routes/<model>-<arch>-<gpus>-<topo>/`, managed by
+  root `launcher.sh` (`tools/launcher.py` + `tools/route_registry.py`).
 - Upstream's own agent instructions remain in `vendor/strata/AGENTS.md`.
+
+## Adding or modifying a route
+
+Each route folder under `routes/<route-id>/` contains:
+
+- `route.json`: launcher metadata (`id` matching the folder name, `title`, `model`, `hardware`,
+  `gpus`, `concurrency`, `default_gpu_devices`, `default_profile`, `summary`, optional `order`).
+- `profiles/*.json`: portable profile definitions for that route.
+- `serve.sh`: standalone entrypoint. Single-instance routes can source `../../tools/serve_route.sh`;
+  multi-worker or custom-routed topologies can implement their own launcher inside `serve.sh`.
+- `config.example.env`, `README.md`, and `README.zh-CN.md`: route-specific overrides and guides.
+- Optional `upstream.json`: if a future route needs a different Strata revision or patch list,
+  placing `upstream.json` in the route directory overrides `UPSTREAM_MANIFEST` automatically when
+  not already overridden by the caller.
+
+Routes inherit shared host paths from repo-root `config.env`, overlay `routes/<route>/config.env`,
+and let caller environment variables and CLI flags (`--profile`, `--gpu`, `--port`, `--host`,
+`--vision`) win. Foreign `PROFILE` names and mismatched `GPU_DEVICES` counts in root `config.env`
+are automatically ignored by routes that do not match them.
 
 ## Changing the engine
 
@@ -66,9 +87,15 @@ running server.
 
 To serve an experiment, put the same source/manifest overrides, a matching `SERVER_BIN` and
 `ENGINE_LIBRARY_PATH`, and a separate `RUNTIME_DIR`, port and `PERSISTENT_CACHE_DIR` in an experiment
-config, then run `CONFIG_FILE=/path/to/experiment.env bash serve.sh`. The source override selects both
-the build inputs and the Python server, not just the native binary. The engine build selects the
-`flash_next` model geometry.
+config, then run:
+
+```bash
+CONFIG_FILE=/path/to/experiment.env bash routes/qwen3.8fn-sm75-2gpu-tp2/serve.sh
+```
+
+Explicit `CONFIG_FILE` loads only that file (ignoring repo-root and route `config.env`). The source
+override selects both the build inputs and the Python server, not just the native binary. The engine
+build selects the `flash_next` model geometry.
 
 ## Tests
 
@@ -76,8 +103,9 @@ the build inputs and the Python server, not just the native binary. The engine b
 .venv/bin/python -m unittest discover -s tests
 ```
 
-The wrapper tests cover profile rendering, patch workflow, source launch, persistent-prefix and
-streaming behaviour, vision configuration and the NUMA lifecycle. They do not load a model.
+The wrapper tests cover route discovery, `launcher.sh` CLI/menu command building, two-tier config
+precedence, profile rendering, patch workflow, source launch, persistent-prefix and streaming
+behaviour, vision configuration and the NUMA lifecycle. They do not load a model.
 
 ## Diagnostics
 

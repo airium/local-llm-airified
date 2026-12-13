@@ -3,7 +3,9 @@ __pycache__/
 *.pyc
 build/
 config.env
+routes/*/config.env
 runtime/
+routes/*/runtime/
 .cache/
 /vendor/strata/
 /vendor/llama.cpp/

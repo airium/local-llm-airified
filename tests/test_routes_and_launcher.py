@@ -1,0 +1,223 @@
+"""Tests for routes/ discovery, two-tier config precedence, 1-GPU rendering, and launcher.sh."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import launcher  # noqa: E402
+import route_registry  # noqa: E402
+
+
+class RouteRegistryAndLauncher(unittest.TestCase):
+    def _clean_env(self):
+        return {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("STRATA_", "GGML_", "LLAMA_", "VISION_"))
+            and k not in ("PROFILE", "GPU_DEVICES", "HOST", "PORT", "CONFIG_FILE", "ROUTE_DIR", "ROUTE_ID", "RUNTIME_DIR")
+        }
+
+    def test_discovers_both_routes_and_validates_metadata(self):
+        routes = route_registry.discover_routes(ROOT)
+        ids = [r["id"] for r in routes]
+        self.assertEqual(ids, ["qwen3.8fn-sm75-2gpu-tp2", "qwen3.8fn-sm75-1gpu"])
+        by_id = {r["id"]: r for r in routes}
+        self.assertEqual(by_id["qwen3.8fn-sm75-2gpu-tp2"]["gpus"], 2)
+        self.assertEqual(by_id["qwen3.8fn-sm75-1gpu"]["gpus"], 1)
+        self.assertEqual(
+            by_id["qwen3.8fn-sm75-1gpu"]["profiles"][0]["name"],
+            "q4km-int8kv-256k-dflash2-sm75-1gpu-auto-persistent",
+        )
+
+    def test_launcher_list_text_and_json(self):
+        env = self._clean_env()
+        env["PYTHON_BIN"] = sys.executable
+        res = subprocess.run(["bash", str(ROOT / "launcher.sh"), "--list"], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("qwen3.8fn-sm75-2gpu-tp2", res.stdout)
+        self.assertIn("qwen3.8fn-sm75-1gpu", res.stdout)
+
+        res_json = subprocess.run(
+            ["bash", str(ROOT / "launcher.sh"), "--list", "--json"], env=env, capture_output=True, text=True
+        )
+        self.assertEqual(res_json.returncode, 0, res_json.stderr)
+        payload = json.loads(res_json.stdout)
+        self.assertEqual([r["id"] for r in payload["routes"]], ["qwen3.8fn-sm75-2gpu-tp2", "qwen3.8fn-sm75-1gpu"])
+
+    def test_launcher_non_tty_without_args_exits_cleanly(self):
+        env = self._clean_env()
+        env["PYTHON_BIN"] = sys.executable
+        res = subprocess.run(
+            ["bash", str(ROOT / "launcher.sh")], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("--list", res.stderr)
+
+    def test_launcher_rejects_unknown_route(self):
+        env = self._clean_env()
+        env["PYTHON_BIN"] = sys.executable
+        res = subprocess.run(
+            ["bash", str(ROOT / "launcher.sh"), "--route", "no-such-route", "--print-config"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("Unknown route", res.stderr)
+
+    def test_1gpu_route_renders_single_card_profile_and_rejects_two_gpus(self):
+        with tempfile.TemporaryDirectory() as temp:
+            env = self._clean_env()
+            env.update(
+                CONFIG_FILE="/dev/null",
+                PYTHON_BIN=sys.executable,
+                RUNTIME_DIR=str(Path(temp) / "rt"),
+                CPU_NUMA_POLICY="off",
+                STRATA_HOST_CORE="last",
+                STRATA_POOL_CORES="9-15,24-30,40-46,56-62",
+            )
+            res = subprocess.run(
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-1gpu", "--gpu", "2", "--port", "3894", "--print-config"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            cfg = json.loads(res.stdout)
+            self.assertEqual(cfg["gpu"], [2])
+            self.assertEqual(cfg["port"], 3894)
+            self.assertNotIn("--tp", cfg["args"])
+            self.assertNotIn("layer_split", cfg)
+            self.assertEqual(cfg["args"][cfg["args"].index("--prefill") + 1], "auto")
+            self.assertEqual(cfg["env"]["STRATA_PEER_HEAD_SPLIT"], "0")
+            self.assertEqual(cfg["env"]["STRATA_HOST_CORE"], "last")
+            self.assertEqual(cfg["env"]["STRATA_POOL_CORES"], "9-15,24-30,40-46,56-62")
+            self.assertIn("slot_save_path", cfg)
+
+            bad = subprocess.run(
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-1gpu", "--gpu", "0,1", "--print-config"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("requires tp=1 GPU(s)", bad.stderr)
+
+    def test_two_tier_config_inheritance_foreign_guard_and_per_route_manifest(self):
+        with tempfile.TemporaryDirectory() as temp:
+            fake = Path(temp)
+            shutil.copytree(ROOT / "tools", fake / "tools")
+            shutil.copytree(ROOT / "routes", fake / "routes")
+            shutil.copy2(ROOT / "launcher.sh", fake / "launcher.sh")
+            (fake / "vendor/strata/terminal/serve").mkdir(parents=True)
+            (fake / "vendor/strata/terminal/serve/server.py").write_text("")
+            (fake / "upstream.json").write_text(json.dumps({"revision": "root", "path": "vendor/strata"}))
+            # Root config.env carries 2-GPU TP2 PROFILE & GPU_DEVICES=0,1 plus shared host settings.
+            (fake / "config.env").write_text(
+                "PROFILE=q4km-int8kv-256k-dflash2-sm75-tp2-16k-hcnative-persistent\n"
+                "GPU_DEVICES=0,1\n"
+                "HOST=0.0.0.0\n"
+                "PORT=4000\n"
+                "VISION_MODE=cpu\n"
+                f"MODEL_ROOT={fake / 'shared-models'}\n"
+                f"PYTHON_BIN={sys.executable}\n"
+                "CPU_NUMA_POLICY=off\n"
+            )
+            env = self._clean_env()
+
+            # 1. 1-GPU route inherits shared MODEL_ROOT/PORT/VISION_MODE while ignoring foreign TP2 PROFILE & 2-GPU list.
+            r1 = subprocess.run(
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh"), "--print-config"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            c1 = json.loads(r1.stdout)
+            self.assertEqual(c1["gpu"], [0])
+            self.assertEqual(c1["port"], 4000)
+            self.assertEqual(c1["host"], "0.0.0.0")
+            self.assertFalse(c1["vision"]["gpu"])
+            self.assertTrue(c1["args"][c1["args"].index("--native") + 1].startswith(str(fake / "shared-models")))
+            self.assertIn("runtime/routes/qwen3.8fn-sm75-1gpu/", c1["log"])
+
+            # 2. Route-local config.env overrides root config.env.
+            (fake / "routes/qwen3.8fn-sm75-1gpu/config.env").write_text(
+                "GPU_DEVICES=2\nPORT=4001\nVISION_MODE=off\n"
+                "PROFILE=q4km-int8kv-256k-dflash2-sm75-1gpu-auto\n"
+            )
+            r2 = subprocess.run(
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh"), "--print-config"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            c2 = json.loads(r2.stdout)
+            self.assertEqual(c2["gpu"], [2])
+            self.assertEqual(c2["port"], 4001)
+            self.assertNotIn("vision", c2)
+            self.assertNotIn("slot_save_path", c2)
+
+            # 3. Caller env overrides route config.env, and CLI flags override caller env.
+            r3 = subprocess.run(
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh"), "--gpu", "3", "--port", "4003", "--vision", "cpu", "--print-config"],
+                env={**env, "PORT": "4002", "GPU_DEVICES": "1"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            c3 = json.loads(r3.stdout)
+            self.assertEqual(c3["gpu"], [3])
+            self.assertEqual(c3["port"], 4003)
+            self.assertFalse(c3["vision"]["gpu"])
+
+            # 4. Optional per-route upstream.json automatically overrides UPSTREAM_MANIFEST.
+            alt_src = fake / "alt-strata"
+            (alt_src / "terminal/serve").mkdir(parents=True)
+            (alt_src / "terminal/serve/server.py").write_text("")
+            (fake / "routes/qwen3.8fn-sm75-1gpu/upstream.json").write_text(
+                json.dumps({"revision": "alt", "path": str(alt_src)})
+            )
+            r4 = subprocess.run(
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh"), "--print-config"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r4.returncode, 0, r4.stderr)
+            c4 = json.loads(r4.stdout)
+            self.assertEqual(Path(c4["cwd"]), alt_src / "terminal")
+
+    def test_plain_menu_selects_route_profile_and_overrides(self):
+        import contextlib, io
+        routes = route_registry.discover_routes(ROOT)
+        # Pick route 2 (1gpu), pick profile 2 (non-persistent), cycle vision once (-> cpu), set gpu=2, start ('s').
+        answers = iter(["2", "2", "v", "g", "2", "s"])
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch("builtins.input", side_effect=lambda _prompt="": next(answers)):
+            cmd = launcher.run_plain_menu(ROOT, routes)
+        self.assertEqual(
+            cmd,
+            [
+                "bash",
+                str(ROOT / "routes/qwen3.8fn-sm75-1gpu/serve.sh"),
+                "--profile",
+                "q4km-int8kv-256k-dflash2-sm75-1gpu-auto",
+                "--vision",
+                "cpu",
+                "--gpu",
+                "2",
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
