@@ -1,0 +1,23 @@
+diff --git a/terminal/strata_control/vram_fit.py b/terminal/strata_control/vram_fit.py
+index b620cec88..532a4ded4 100644
+--- a/terminal/strata_control/vram_fit.py
++++ b/terminal/strata_control/vram_fit.py
+@@ -150,7 +150,8 @@ def slack_mib(model: str, vram_gb: float, ctx: int, kv: str = "int8", reserve_mi
+     """MiB the estimate leaves for the expert cache (negative: the engine would stop with "no VRAM is left for the expert cache").
+     `slots` >= 2: a start with that many request slots, each one a session of the main one's size."""
+     gap = GAP_MIB.get(str(vendor or "").lower(), GAP_OTHER_MIB)
+-    prompt = PROMPT_BASE_MIB + PROMPT_PER_TOKEN_MIB * chunk_of(prefill)
++    pf_chunk = min(chunk_of(prefill), AUTO_CHUNK) if str(vendor or "").lower() in SINGLE_MEASURED_VENDORS else chunk_of(prefill)
++    prompt = PROMPT_BASE_MIB + PROMPT_PER_TOKEN_MIB * pf_chunk
+     base = base_mib(model)
+     extra = 0.0
+     main = session_mib(ctx, kv, 0)
+@@ -288,6 +289,8 @@ def fit_start(cfg: dict, args: list, vram_mib: float | None, backend: str | None
+         return args, None, ""
+     if cfg.get("layer_split") or "--layer-split" in args:
+         return args, None, ""
++    if "--kv-grow" in args:
++        return args, None, ""
+ 
+     def flag(name):
+         return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None

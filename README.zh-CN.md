@@ -17,18 +17,18 @@
 | 路线 | GPU / 拓扑 | 并发 | 32K 代码 | 128K 代码 | 32K 文章 | 128K 文章 | 峰值显存 / 内存 | 详细指南 |
 | --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
 | **`qwen3.8fn-sm75-2gpu-tp2`** *（默认）* | 双卡 2080 Ti 22 GiB，NVLink `--tp 2` *（含层切分备选）* | 单请求 | **3333 / 121.25** | **3288 / 122.80** | **3412 / 106.34** | **3302 / 102.74** | 20.86 / 20.91 GiB · ~113 GiB | [README](routes/qwen3.8fn-sm75-2gpu-tp2/README.zh-CN.md) |
-| **`qwen3.8fn-sm75-1gpu`** | 单卡 2080 Ti 22 GiB，独立运行（`--prefill 32768`） | 单请求 | **1952 / 98.67** | **1906 / 99.24** | **1983 / 80.91** | **1907 / 76.55** | 20.89 GiB · ~100 GiB | [README](routes/qwen3.8fn-sm75-1gpu/README.zh-CN.md) |
+| **`qwen3.8fn-sm75-1gpu`** | 单卡 2080 Ti 22 GiB，独立运行（`--prefill 32768`、`--kv-grow`） | 单请求 | **1958 / 102.34** | **1926 / 102.53** | **2041 / 81.03** | **1934 / 78.98** | 20.89 GiB · ~102 GiB | [README](routes/qwen3.8fn-sm75-1gpu/README.zh-CN.md) |
 
 ### 多副本并发路线（4 张 GPU，共享四节点 NUMA 内存 arena）
 
 | 路线 | GPU / 拓扑 | 并发 | C=1 32K 代码（PP / TG） | C=2 32K · 128K（总 PP / 总 TG） | C=4 32K · 128K（耗时 · 总 PP · TG） | 峰值显存 / 内存 | 详细指南 |
 | --- | --- | --- | ---: | ---: | ---: | --- | --- |
-| **`qwen3.8fn-sm75-4gpu-dp4`** | 四卡 2080 Ti 22 GiB，`DP=4`（4× 单卡，无需 NVLink，32K 预填充） | **4 并发** | **1644.5 / 97.2** | **3335 / 160.8** · **3626 / 165.5** | **36.3 s**（6481 · **278.1**）· **89.9 s**（7098 · **288.0**） | 20.89 GiB/卡 · ~110 GiB | [README](routes/qwen3.8fn-sm75-4gpu-dp4/README.zh-CN.md) |
+| **`qwen3.8fn-sm75-4gpu-dp4`** | 四卡 2080 Ti 22 GiB，`DP=4`（4× 单卡，无需 NVLink，32K 预填充，`--kv-grow`） | **4 并发** | **1697.8 / 99.2** | **3428 / 173.9** · **3673 / 167.2** | **34.5 s**（6671 · **310.0**）· **87.6 s**（7171 · **296.0**） | 20.89 GiB/卡 · ~112 GiB | [README](routes/qwen3.8fn-sm75-4gpu-dp4/README.zh-CN.md) |
 | **`qwen3.8fn-sm75-4gpu-dp2-tp2`** | 四卡 2080 Ti 22 GiB，`DP=2 × TP=2`（两组 NVLink，16K 预填充） | **2 并发** | **3288.9 / 127.7** | **6327 / 236.3** · **6425 / 227.4** | **40.2 s**（4240 · 109.8×2）· **101.6 s**（5618 · 109.6×2） | 20.91 GiB/卡 · ~104 GiB | [README](routes/qwen3.8fn-sm75-4gpu-dp2-tp2/README.zh-CN.md) |
 
 若需要同时服务 3–4 路并发、追求最高总吞吐或四卡主机无 NVLink，优先选择 **`4gpu-dp4`**；若日常以 1–2 路为主且具备两组 NVLink、看重单请求极致首字与解码速度，优先选择 **`4gpu-dp2-tp2`**。
 
-单元格为 **预填充 / 解码 token/s**，条件为 **32768 或 131072 冷输入 token + 1024 个自然输出 token**（贪心采样、正常 EOS、无前缀复用、不计模型加载和预热）。两条单请求路线均为空闲主机下精确 `32,768` / `131,072` 原始 token 样本的两次全新进程均值；四卡并发测试采用 `/v1/chat/completions` 流式接口（聊天模板额外增加约 24 token，使 `32,792` token 跨过 32K 分块边界拆成两块 `16.4K`）。在完全相同的 `/v1/chat/completions` C=1 口径下，单卡 `1gpu`（32K 代码 **1652 / 96.7**、文章 **1649 / 78.6**）与 `4gpu-dp4` C=1（**1645 / 97.2**、**1681 / 76.3**）一致，双卡 `2gpu-tp2`（**3291 / 125.3**、**3224 / 96.3**）与 `4gpu-dp2-tp2` C=1（**3289 / 127.7**、**3258 / 100.1**）一致。四卡表中 `总 PP` 为整波输入 token 数 / TTFT 跨度，`总 TG` 为并发流式解码速率之和（`109.8×2` 表示 `DP=2` 每波 2 路在途）。Strata 的 C++ 引擎版本号（`0.1.x`）与 GitHub 发布标签（`v0.2.x`）分开编号：[上游 `3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5) 位于 [`v0.2.29`](https://github.com/Niko1221/Strata/releases/tag/v0.2.29) 之后 62 个提交，引擎版本为 `0.1.78`。完整基线对比、缓存命中率与验证记录见各路线 README。
+单元格为 **预填充 / 解码 token/s**，条件为 **32768 或 131072 冷输入 token + 1024 个自然输出 token**（贪心采样、正常 EOS、无前缀复用、不计模型加载和预热）。两条单请求路线均为空闲主机下精确 `32,768` / `131,072` 原始 token 样本的两次全新进程均值；四卡并发测试采用 `/v1/chat/completions` 流式接口（聊天模板额外增加约 24 token，使 `32,792` token 跨过 32K 分块边界拆成两块 `16.4K`）。在完全相同的 `/v1/chat/completions` C=1 口径下，单卡 `1gpu`（32K 代码 **1683 / 96.7**、文章 **1684 / 77.9**、128K 代码 **1836 / 102.4**）与 `4gpu-dp4` C=1（**1698 / 99.2**、**1726 / 78.7**）一致，双卡 `2gpu-tp2`（**3291 / 125.3**、**3224 / 96.3**）与 `4gpu-dp2-tp2` C=1（**3289 / 127.7**、**3258 / 100.1**）一致。四卡表中 `总 PP` 为整波输入 token 数 / TTFT 跨度，`总 TG` 为并发流式解码速率之和（`109.8×2` 表示 `DP=2` 每波 2 路在途）。Strata 的 C++ 引擎版本号（`0.1.x`）与 GitHub 发布标签（`v0.2.x`）分开编号：[上游 `3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5) 位于 [`v0.2.29`](https://github.com/Niko1221/Strata/releases/tag/v0.2.29) 之后 62 个提交，引擎版本为 `0.1.78`。完整基线对比、缓存命中率与验证记录见各路线 README。
 
 ## 假定环境
 
@@ -40,7 +40,7 @@
 | 内存 | 参考主机 **256 GiB** DDR4-3200；独立实例或四卡共享 arena 部署峰值约 **104–113 GiB**（四卡共享路线需 `/dev/shm` 至少余 **85 GiB**） |
 | 存储 | 模型分片与投影器约 **120 GB**，pack 约 1.5 GB，另加持久前缀预算（默认 64 GiB） |
 | 系统与工具链 | Linux x86-64（Ubuntu 26.04.1 LTS，NVIDIA 驱动 615.71.09），CUDA **13.4**、GCC **15.2**、CMake **4.2.3**、Ninja、Python **3.10+** |
-| Strata 基线 | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5)（引擎 `0.1.78`，`v0.2.29` 之后 62 个提交）加 [7 个模块化本地补丁](upstream.json)；ggml 与视觉塔均内置于 Strata |
+| Strata 基线 | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5)（引擎 `0.1.78`，`v0.2.29` 之后 62 个提交）加 [8 个模块化本地补丁](upstream.json)；ggml 与视觉塔均内置于 Strata |
 
 **普通 11 GiB 的 2080 Ti 未经验证。** 构建目标为 `75-real`；低于约 128 GiB 的内存未测试。
 
@@ -56,6 +56,7 @@
 | [自动持久前缀](patches/automatic-persistent-prefix-cache.patch) | 原子化、文件锁保护的跨重启前缀复用，支持 16K 分支检查点、LRU 淘汰、EOS 安全的 `DONE` 后收尾及有界图像线缆键。 |
 | [EPYC/NPS4 专家布局](patches/nps4-expert-row-placement.patch)、[服务生命周期](patches/epyc-nps4-service-lifecycle.patch) | 四节点 NUMA 专家行放置（4 KiB 页）与 CPU 线程绑定，带 cgroup 边界检查和专属 PID 的 `numad` 租约。 |
 | [多副本 NUMA 共享 arena](patches/multi-replica-numa-shared-arena.patch) | 100% 四节点 NUMA 放置的 `/dev/shm` 共享专家 arena（修复并行 `posix_fallocate` 与 `cudaHostRegister` 启动竞态）、跨四节点条带化副本线程池与数字 `--host-core`，以及冷提示均衡路由（`DP=4` 解码提升 2.2 倍、`DP=2 × TP=2` 突发耗时缩短 34%）。 |
+| [CUDA `--kv-grow` 显存评估保护](patches/cuda-kv-grow-vram-fit-guard.patch) | 修正 `vram_fit.py` 在 CUDA/HIP 上误将借用的 `--prefill 32768` 计入额外显存以及在 `--kv-grow` 时注入 `--kv-resident 4096` 的问题，启用 VMM 动态 KV↔专家共享（≤16K 驻留 `4,981` 专家槽位，262K 自动缩回 `4,043` 槽位；`DP=4` C=4 32K 解码再增 +11.5% 达 **310 tok/s**）。 |
 
 其中若干 SM75 算子是配置文件显式启用的改变舍入路径；整体请求输出与上游并非逐位一致。
 

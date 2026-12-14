@@ -125,6 +125,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             self.assertNotIn("--tp", cfg["args"])
             self.assertNotIn("layer_split", cfg)
             self.assertEqual(cfg["args"][cfg["args"].index("--prefill") + 1], "32768")
+            self.assertIn("--kv-grow", cfg["args"])
             self.assertEqual(cfg["env"]["STRATA_PEER_HEAD_SPLIT"], "0")
             self.assertEqual(cfg["env"]["STRATA_HOST_CORE"], "last")
             self.assertEqual(cfg["env"]["STRATA_POOL_CORES"], "9-15,24-30,40-46,56-62")
@@ -173,6 +174,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             self.assertTrue(c4["replica_cpus"])
             self.assertTrue(c4["replica_cpu_stripe"])
             self.assertEqual(c4["args"][c4["args"].index("--prefill") + 1], "32768")
+            self.assertIn("--kv-grow", c4["args"])
             self.assertEqual(c4["args"][c4["args"].index("--ple-io") + 1], "mmap")
             self.assertNotIn("--tp", c4["args"])
             self.assertEqual(
@@ -259,6 +261,49 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             )
             self.assertNotEqual(bad_p.returncode, 0)
             self.assertIn("persistent_cache is not supported", bad_p.stderr)
+
+            # kv_grow is rejected on multi-GPU TP2 profiles.
+            tp2_base = json.loads(
+                (ROOT / "routes/qwen3.8fn-sm75-2gpu-tp2/profiles/q4km-int8kv-256k-dflash2-sm75-tp2-16k-hcnative.json").read_text()
+            )
+            tp2_base["kv_grow"] = True
+            (fake_route / "profiles/bad-kvgrow-tp2.json").write_text(json.dumps(tp2_base))
+            bad_kv = subprocess.run(
+                [sys.executable, str(ROOT / "tools/render_config.py")],
+                env={
+                    **env,
+                    "ROUTE_DIR": str(fake_route),
+                    "PROFILE": "bad-kvgrow-tp2",
+                    "GPU_DEVICES": "0,1",
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad_kv.returncode, 0)
+            self.assertIn("kv_grow requires single-GPU replicas", bad_kv.stderr)
+
+    def test_vram_fit_does_not_inject_kv_resident_on_22g_cuda_32k_or_kv_grow(self):
+        vram_fit_path = ROOT / "vendor/strata/terminal/strata_control"
+        if not (vram_fit_path / "vram_fit.py").is_file():
+            self.skipTest("vendor/strata not checked out")
+        sys.path.insert(0, str(ROOT / "vendor/strata/terminal"))
+        from strata_control import vram_fit  # noqa: E402
+
+        cfg = {"model_name": "orcarouter-qwen3.8-flash-next-q4-k-m", "parallel": 1}
+        base_args = [
+            "--prefill", "32768", "--max-context", "262144", "--kv", "int8",
+            "--draft", "dflash2", "--draft-fallback", "none",
+        ]
+        # 1. With --kv-grow, fit_start leaves args untouched and emits no warning.
+        out_grow, par_grow, note_grow = vram_fit.fit_start(cfg, base_args + ["--kv-grow"], 22528.0, "cuda")
+        self.assertEqual(out_grow, base_args + ["--kv-grow"])
+        self.assertIsNone(par_grow)
+        self.assertEqual(note_grow, "")
+        # 2. Even without --kv-grow, borrowed 32K prefill on a 22 GiB CUDA card fits cleanly without --kv-resident.
+        out_static, par_static, note_static = vram_fit.fit_start(cfg, base_args, 22528.0, "cuda")
+        self.assertNotIn("--kv-resident", out_static)
+        self.assertIsNone(par_static)
+        self.assertEqual(note_static, "")
 
     def test_two_tier_config_inheritance_foreign_guard_and_per_route_manifest(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -8,5 +8,5 @@
   "concurrency": "4 requests",
   "default_gpu_devices": "0,1,2,3",
   "default_profile": "q4km-int8kv-256k-dflash2-sm75-dp4-32k-hcnative-shared",
-  "summary": "4 concurrent streams in ~105 GiB RAM (4-node NUMA shared arena): 6481-7098 PP / 278-288 TG agg."
+  "summary": "4 concurrent streams in ~112 GiB RAM (NUMA4 shared arena + --kv-grow): 6671-7171 PP / 296-310 TG agg."
 }

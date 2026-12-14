@@ -61,6 +61,8 @@ def describe_profile(profile_path: Path) -> dict:
         bits.append(f"layer-split={split}")
     if "prefill" in data:
         bits.append(f"prefill {data['prefill']}")
+    if data.get("kv_grow"):
+        bits.append("kv-grow")
     if data.get("replica_shared_arena"):
         bits.append("shared-arena")
     if data.get("trim_stage_weights"):

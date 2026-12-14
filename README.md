@@ -24,13 +24,13 @@ All routes currently target [OrcaRouter Qwen3.8-Flash-Next-Uncensored GGUF](http
 | Route | GPUs / Topology | Concurrency | 32K code | 128K code | 32K prose | 128K prose | Peak VRAM / RAM | Guide |
 | --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
 | **`qwen3.8fn-sm75-2gpu-tp2`** *(default)* | 2× 2080 Ti 22 GiB, NVLink `--tp 2` *(layer-split fallbacks included)* | 1 req | **3333 / 121.25** | **3288 / 122.80** | **3412 / 106.34** | **3302 / 102.74** | 20.86 / 20.91 GiB · ~113 GiB | [README](routes/qwen3.8fn-sm75-2gpu-tp2/README.md) |
-| **`qwen3.8fn-sm75-1gpu`** | 1× 2080 Ti 22 GiB, standalone (`--prefill 32768`) | 1 req | **1952 / 98.67** | **1906 / 99.24** | **1983 / 80.91** | **1907 / 76.55** | 20.89 GiB · ~100 GiB | [README](routes/qwen3.8fn-sm75-1gpu/README.md) |
+| **`qwen3.8fn-sm75-1gpu`** | 1× 2080 Ti 22 GiB, standalone (`--prefill 32768`, `--kv-grow`) | 1 req | **1958 / 102.34** | **1926 / 102.53** | **2041 / 81.03** | **1934 / 78.98** | 20.89 GiB · ~102 GiB | [README](routes/qwen3.8fn-sm75-1gpu/README.md) |
 
 ### Concurrent multi-replica routes (4 GPUs, shared 4-node NUMA RAM arena)
 
 | Route | GPUs / Topology | Concurrency | C=1 32K code (PP / TG) | C=2 32K · 128K (agg PP / sum TG) | C=4 32K · 128K (wall · agg PP · TG) | Peak VRAM / RAM | Guide |
 | --- | --- | --- | ---: | ---: | ---: | --- | --- |
-| **`qwen3.8fn-sm75-4gpu-dp4`** | 4× 2080 Ti 22 GiB, `DP=4` (`4× 1 GPU`, no NVLink needed, 32K prefill) | **4 req** | **1644.5 / 97.2** | **3335 / 160.8** · **3626 / 165.5** | **36.3 s** (6481 · **278.1**) · **89.9 s** (7098 · **288.0**) | 20.89 GiB/GPU · ~110 GiB | [README](routes/qwen3.8fn-sm75-4gpu-dp4/README.md) |
+| **`qwen3.8fn-sm75-4gpu-dp4`** | 4× 2080 Ti 22 GiB, `DP=4` (`4× 1 GPU`, no NVLink, 32K prefill, `--kv-grow`) | **4 req** | **1697.8 / 99.2** | **3428 / 173.9** · **3673 / 167.2** | **34.5 s** (6671 · **310.0**) · **87.6 s** (7171 · **296.0**) | 20.89 GiB/GPU · ~112 GiB | [README](routes/qwen3.8fn-sm75-4gpu-dp4/README.md) |
 | **`qwen3.8fn-sm75-4gpu-dp2-tp2`** | 4× 2080 Ti 22 GiB, `DP=2 × TP=2` (two NVLink pairs, 16K prefill) | **2 req** | **3288.9 / 127.7** | **6327 / 236.3** · **6425 / 227.4** | **40.2 s** (4240 · 109.8×2) · **101.6 s** (5618 · 109.6×2) | 20.91 GiB/GPU · ~104 GiB | [README](routes/qwen3.8fn-sm75-4gpu-dp2-tp2/README.md) |
 
 Choose **`4gpu-dp4`** for 3–4 simultaneous streams, highest aggregate throughput, or 4-GPU hosts
@@ -42,10 +42,10 @@ output tokens** (greedy sampling, normal EOS, no prefix reuse, model loading and
 Both single-request routes are uncontended 2-run means on exact `32,768` / `131,072` raw token
 fixtures; the 4-GPU concurrency table uses `/v1/chat/completions` streaming (whose chat template adds
 ~24 tokens, splitting `32,792` tokens across the 32K chunk boundary into two `16.4K` chunks).
-Under that identical `/v1/chat/completions` C=1 harness, standalone `1gpu` (**1652 / 96.7** 32K code,
-**1649 / 78.6** prose) matches `4gpu-dp4` C=1 (**1645 / 97.2**, **1681 / 76.3**), and standalone
-`2gpu-tp2` (**3291 / 125.3** 32K code, **3224 / 96.3** prose) matches `4gpu-dp2-tp2` C=1
-(**3289 / 127.7**, **3258 / 100.1**). In the 4-GPU table, `agg PP` is wave input tokens / TTFT wall
+Under that identical `/v1/chat/completions` C=1 harness, standalone `1gpu` (**1683 / 96.7** 32K code,
+**1684 / 77.9** prose, **1836 / 102.4** 128K code) matches `4gpu-dp4` C=1 (**1698 / 99.2**,
+**1726 / 78.7**), and standalone `2gpu-tp2` (**3291 / 125.3** 32K code, **3224 / 96.3** prose)
+matches `4gpu-dp2-tp2` C=1 (**3289 / 127.7**, **3258 / 100.1**). In the 4-GPU table, `agg PP` is wave input tokens / TTFT wall
 span and `sum TG` is the sum of concurrent streaming decode rates (`109.8×2` denotes two in-flight
 requests per wave on `DP=2`).
 Strata versions its C++ engine (`0.1.x`) separately from its GitHub release tags (`v0.2.x`):
@@ -64,7 +64,7 @@ README.
 | RAM | **256 GiB** DDR4-3200 on the reference host; observed peak **~104–113 GiB** per standalone or 4-GPU shared-arena deployment (ensure ≥**85 GiB** free in `/dev/shm` for 4-GPU shared-arena routes) |
 | Storage | ~**120 GB** for model shards + projector, 1.5 GB for the pack, plus persistent-prefix budget (64 GiB default) |
 | Host & toolchain | Linux x86-64 (Ubuntu 26.04.1 LTS, NVIDIA driver 615.71.09), CUDA **13.4**, GCC **15.2**, CMake **4.2.3**, Ninja, Python **3.10+** |
-| Strata base | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5) (engine `0.1.78`, 62 commits post-`v0.2.29`) + [7 modular local patches](upstream.json); ggml and vision tower vendored in Strata |
+| Strata base | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5) (engine `0.1.78`, 62 commits post-`v0.2.29`) + [8 modular local patches](upstream.json); ggml and vision tower vendored in Strata |
 
 **Ordinary 11 GiB 2080 Ti cards are not qualified.** The build targets `75-real`; RAM below about
 128 GiB is untested.
@@ -81,6 +81,7 @@ All routes share the root patch series ([patches/README.md](patches/README.md)):
 | [Automatic persistent prefixes](patches/automatic-persistent-prefix-cache.patch) | Atomic, file-locked restart-surviving prefix reuse with 16K branch checkpoints, LRU eviction, EOS-safe post-`DONE` finalization and bounded image wire keys. |
 | [EPYC/NPS4 expert placement](patches/nps4-expert-row-placement.patch), [service lifecycle](patches/epyc-nps4-service-lifecycle.patch) | Four-node NUMA expert-row placement (4 KiB pages) and CPU worker pinning with cgroup-bounded eligibility and owned-PID `numad` leases. |
 | [Multi-replica NUMA shared arena](patches/multi-replica-numa-shared-arena.patch) | 100% 4-node NUMA-placed `/dev/shm` shared expert arena (fixing parallel `posix_fallocate` vs. `cudaHostRegister` startup races), 4-node striped per-replica CPU pools with numeric `--host-core`, and balanced cold-prompt routing across replicas (+2.2× `DP=4` decode, −34% `DP=2 × TP=2` burst wall time). |
+| [CUDA `--kv-grow` VRAM-fit guard](patches/cuda-kv-grow-vram-fit-guard.patch) | Prevents `vram_fit.py` from mischarging borrowed CUDA `--prefill 32768` buffers or injecting `--kv-resident 4096` when `--kv-grow` is active, unlocking dynamic VMM KV↔expert sharing (`4,981` expert slots at ≤16K, shrinking cleanly to `4,043` at 262K; up to +11.5% `DP=4` C=4 decode to **310 tok/s**). |
 
 Several SM75 operators are explicit rounding-changing choices enabled by profiles; whole requests are
 not bitwise identical to upstream.

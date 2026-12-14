@@ -1,6 +1,7 @@
 {
   "context": 262144,
   "kv": "int8",
+  "kv_grow": true,
   "prefill": 32768,
   "spec": 4,
   "spec_min_p": 0.5,

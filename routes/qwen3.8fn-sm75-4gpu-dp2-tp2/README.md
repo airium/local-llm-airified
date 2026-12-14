@@ -44,7 +44,7 @@ cold unique prefixes with `cached_tokens=0`, **1,024 natural output tokens** per
 | `dp2-tp2-32k-hcnative-shared` | 151.0 GiB (0) | 34 s | 3292.0 / 122.0 | 3260.1 / 99.9 | 20.1 s (6348 / 233.2) | 41.0 s (`10.5..31.0s` · 4234 · 113.6×2) | **49.2 s** (**6604 / 224.2**) | **99.7 s** (`40.2..91.2s` · **5749** · 109.3×2) |
 | `dp2-tp2-16k-hcnative-private` (2 private arenas) | 75.6 GiB (0) | 38 s | 3294.7 / 109.0 | 3282.9 / 91.0 | 20.9 s (6396 / 211.4) | 40.0 s (`10.3..30.4s` · 4317 · 108.1×2) | 50.9 s (6438 / 212.8) | 101.4 s (`41.0..91.0s` · 5764 · 110.6×2) |
 | Upstream `dp2-tp2` shared (before Patch #7) | 151.7 GiB (0) | 40 s | 3299.0 / 105.5 | 3221.4 / 85.1 | *r0 crashed* | 83.4 s *(1 replica)* | 51.3 s (6440 / 185.0) | 154.9 s *(1+3 queue bug)* |
-| Reference: `DP=4` shared (`qwen3.8fn-sm75-4gpu-dp4`) | 146.0 GiB (0) | 32 s | 1644.5 / 97.2 | 1680.7 / 76.3 | 34.3 s (3335 / 160.8) | **36.3 s** (`19.9..20.2s` · **6481** · 69.5×4) | 86.5 s (3626 / 165.5) | **89.9 s** (`71.2..73.9s` · **7098** · 72.0×4) |
+| Reference: `DP=4` shared + `--kv-grow` (`qwen3.8fn-sm75-4gpu-dp4`) | 143.4 GiB (0) | 36 s | 1697.8 / 99.2 | 1726.1 / 78.7 | 32.5 s (3428 / 173.9) | **34.5 s** (`19.3..19.7s` · **6671** · **77.5×4**) | 85.4 s (3673 / 167.2) | **87.6 s** (`70.8..73.1s` · **7171** · **74.0×4**) |
 | Reference: standalone `2gpu-tp2` (same API) | ~152 GiB (0) | 23 s | 3290.9 / 125.3 | 3224.2 / 96.3 | — | — | *C=1: 3268 / 125.2 (code), 3260 / 97.7 (prose)* | — |
 
 At `C=4`, `DP=2 × TP=2` runs two waves of two concurrent requests (`×2` in flight simultaneously), so

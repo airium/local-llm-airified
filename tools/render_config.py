@@ -86,6 +86,7 @@ for key in [
     "STRATA_SCORES_THREAD", "STRATA_SELECT_SIMT", "STRATA_SH_STREAM",
     "STRATA_SIDE_MIXER", "STRATA_TOPK_REG_MIN_BLOCKS", "STRATA_TOPK_SAMPLE",
     "STRATA_VERIFY_DEVICE_HITS", "STRATA_SESSION_ALL_CHECKPOINTS", "STRATA_SESSION_VERIFY",
+    "STRATA_KV_GROW", "STRATA_KV_GROW_INIT", "STRATA_KV_GROW_STEP",
 ]:
     if key in os.environ:
         env[key] = os.environ[key]
@@ -106,6 +107,9 @@ if profile.get("prompt_cache_tail"):
     args.append("--prompt-cache-tail")
 if profile.get("ple_io"):
     args.extend(["--ple-io", str(profile["ple_io"])])
+kv_grow = profile.get("kv_grow", False)
+if not isinstance(kv_grow, bool):
+    raise SystemExit("profile kv_grow must be a boolean")
 has_tp = "tp" in profile
 has_split = "layer_split" in profile
 if has_tp and has_split:
@@ -118,6 +122,10 @@ if has_tp:
         args.extend(["--tp", str(tp)])
 elif not has_split:
     raise SystemExit("profile must set tp or layer_split")
+if kv_grow:
+    if has_split or (has_tp and profile["tp"] > 1):
+        raise SystemExit("profile kv_grow requires single-GPU replicas (tp=1, no layer_split)")
+    args.append("--kv-grow")
 replicas = profile.get("replicas", 1)
 if isinstance(replicas, bool) or not isinstance(replicas, int) or replicas < 1:
     raise SystemExit("profile replicas must be an integer >= 1")

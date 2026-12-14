@@ -9,7 +9,8 @@
     "patches/nvlink-tp2-engine.patch",
     "patches/multi-rank-session-persistence.patch",
     "patches/automatic-persistent-prefix-cache.patch",
-    "patches/multi-replica-numa-shared-arena.patch"
+    "patches/multi-replica-numa-shared-arena.patch",
+    "patches/cuda-kv-grow-vram-fit-guard.patch"
   ],
   "dependencies": [],
   "build": {
