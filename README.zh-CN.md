@@ -152,17 +152,15 @@ bash routes/qwen3.8fn-sm75-1gpu/serve.sh --gpu 0 --port 3894
 
 **请以普通用户运行，不要使用 `sudo`。**
 
-### 两级 `config.env` 继承
+### 按路线独立的 `config.env`
 
-配置分为两级，避免在多条路线间重复填写模型和工具链路径：
+每条路线拥有各自独立、Git 忽略的 `routes/<route>/config.env`（同目录 `config.env.example` 与内置默认值完全一致），切换路线或同机并行多条路线时互不干扰：
 
-1. **仓库根目录 `config.env`**（Git 忽略；模板：[config.example.env](config.example.env)）：
-   主机级共享路径与默认值（`MODEL_ROOT`、`TARGET_MODEL`、`PACK_DIR`、`DRAFT_PACK`、`PYTHON_BIN`、`CUDA_TOOLKIT`、`PERSISTENT_CACHE_DIR`、`CPU_NUMA_POLICY`、`VISION_MODE`、`MMPROJ`、默认 `HOST`/`PORT`）。
-2. **各路线 `routes/<route>/config.env`**（Git 忽略；模板在各路线目录内）：
-   路线专属覆盖项（`PROFILE`、`GPU_DEVICES`、`PORT`、`VISION_MODE`、可选的 `STRATA_HOST_CORE` / `STRATA_POOL_CORES`）。
+1. **内置默认值：** 自动选用仓库内 `.venv/bin/python`、`runtime/packs/orca-q4_k_m`、`runtime/dflash2/…selq4.pack`、`runtime/routes/<route>/`、同级 `../models`、`../strata-kv-caches`、`HOST=127.0.0.1`、`PORT=3893`、`CPU_NUMA_POLICY=auto`、`VISION_MODE=off`，以及该路线的 `default_profile` 与 `default_gpu_devices`。
+2. **各路线 `routes/<route>/config.env`**（可选，Git 忽略）：复制 `routes/<route>/config.env.example` 后按需修改 `GPU_DEVICES`、`PORT`、`HOST`、`VISION_MODE`、`SERVED_NAME`、`PERSISTENT_CACHE_DIR` 或 `STRATA_HOST_CORE` / `REPLICA_HOST_CORES`。
 3. **环境变量与命令行参数**（`--profile`、`--gpu`、`--port`、`--host`、`--vision`）始终优先级最高。显式指定 `CONFIG_FILE=/path/to/file.env` 时仅加载该文件，便于隔离实验。
 
-共享 pack 与草稿包保留在仓库根目录 `runtime/`；各路线的解析配置、日志和 NUMA 租约默认隔离在 `runtime/routes/<route>/` 下（除非显式设置 `RUNTIME_DIR`）。
+共享 pack 与草稿包默认位于仓库根目录 `runtime/`；各路线的解析配置、日志和 NUMA 租约默认隔离在 `runtime/routes/<route>/` 下（除非显式设置 `RUNTIME_DIR`）。
 
 | 设置 | 默认值 / 用途 |
 | --- | --- |
@@ -172,10 +170,10 @@ bash routes/qwen3.8fn-sm75-1gpu/serve.sh --gpu 0 --port 3894
 | `SERVED_NAME` | `orcarouter-qwen3.8-flash-next-q4-k-m` |
 | `MODEL_ROOT` | 同级 `../models`；`TARGET_MODEL` 与 `MMPROJ` 可单独覆盖 |
 | `PACK_DIR` / `DRAFT_PACK` | `runtime/packs/orca-q4_k_m` / `runtime/dflash2/…selq4.pack` |
-| `PYTHON_BIN` | 模板为 `.venv/bin/python` |
+| `PYTHON_BIN` | 自动检测仓库内 `.venv/bin/python`，不存在时回退 `python3` |
 | `CPU_NUMA_POLICY` | `auto`；`off` 关闭 EPYC/NPS4 布局 |
 | `PERSISTENT_CACHE_DIR` / `_GIB` / `_MIN_TOKENS` | 同级 `../strata-kv-caches` / `64` / `1024` |
-| `VISION_MODE` / `VISION_MAX_TOKENS` | 模板为 `cpu`（可选 `off`、`cpu`、`gpu`）/ `auto`（CPU 1024，GPU 4096） |
+| `VISION_MODE` / `VISION_MAX_TOKENS` | `off`（可选 `off`、`cpu`、`gpu`；构建视觉读取器后建议设为 `cpu`）/ `auto`（CPU 1024，GPU 4096） |
 | `STRATA_HOST_CORE` / `STRATA_POOL_CORES` | 可选的显式 CPU 核心绑定（同机并发运行多条路线时用于无重叠绑核） |
 | `REPLICA_HOST_CORES` | 可选的 `dp-*` 路线每副本 `--host-core` 逗号列表（每副本一个核号，对齐本地 PCIe NUMA 节点） |
 

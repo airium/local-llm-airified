@@ -44,15 +44,16 @@ Each route folder under `routes/<route-id>/` contains:
   `replicas = len(gpu_devices) // tp` dynamically from `--gpu` / `GPU_DEVICES`.
 - `serve.sh`: standalone entrypoint. Single-instance routes can source `../../tools/serve_route.sh`;
   multi-worker or custom-routed topologies can implement their own launcher inside `serve.sh`.
-- `config.example.env`, `README.md`, and `README.zh-CN.md`: route-specific overrides and guides.
+- `config.env.example`, `README.md`, and `README.zh-CN.md`: default-matching route config template
+  and guides.
 - Optional `upstream.json`: if a future route needs a different Strata revision or patch list,
   placing `upstream.json` in the route directory overrides `UPSTREAM_MANIFEST` automatically when
   not already overridden by the caller.
 
-Routes inherit shared host paths from repo-root `config.env`, overlay `routes/<route>/config.env`,
-and let caller environment variables and CLI flags (`--profile`, `--gpu`, `--port`, `--host`,
-`--vision`) win. Foreign `PROFILE` names and mismatched `GPU_DEVICES` counts in root `config.env`
-are automatically ignored by routes that do not match them.
+Each route is self-contained: it starts from built-in defaults (auto-detecting repo-local
+`.venv/bin/python` and `runtime/` paths), optionally loads its own gitignored
+`routes/<route>/config.env`, and lets caller environment variables and CLI flags (`--profile`,
+`--gpu`, `--port`, `--host`, `--vision`) win.
 
 ## Changing the engine
 
@@ -99,7 +100,7 @@ config, then run:
 CONFIG_FILE=/path/to/experiment.env bash routes/qwen3.8fn-sm75-2gpu-tp2/serve.sh
 ```
 
-Explicit `CONFIG_FILE` loads only that file (ignoring repo-root and route `config.env`). The source
+Explicit `CONFIG_FILE` loads only that file (ignoring `routes/<route>/config.env`). The source
 override selects both the build inputs and the Python server, not just the native binary. The engine
 build selects the `flash_next` model geometry.
 
@@ -109,9 +110,10 @@ build selects the `flash_next` model geometry.
 .venv/bin/python -m unittest discover -s tests
 ```
 
-The wrapper tests cover route discovery, `launcher.sh` CLI/menu command building, two-tier config
-precedence, profile rendering, patch workflow, source launch, persistent-prefix and streaming
-behaviour, vision configuration and the NUMA lifecycle. They do not load a model.
+The wrapper tests cover route discovery, `launcher.sh` CLI/menu command building, per-route config
+precedence, default-template parity, profile rendering, patch workflow, source launch,
+persistent-prefix and streaming behaviour, vision configuration and the NUMA lifecycle. They do not
+load a model.
 
 ## Diagnostics
 

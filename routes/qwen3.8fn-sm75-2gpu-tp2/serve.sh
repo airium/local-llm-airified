@@ -5,5 +5,4 @@ ROOT=$(cd -- "${ROUTE_DIR}/../.." && pwd -P)
 ROUTE_ID="qwen3.8fn-sm75-2gpu-tp2"
 ROUTE_DEFAULT_PROFILE="q4km-int8kv-256k-dflash2-sm75-tp2-16k-hcnative-persistent"
 ROUTE_DEFAULT_GPUS="2,3"
-ROUTE_EXPECTED_GPUS="2"
 source "${ROOT}/tools/serve_route.sh"

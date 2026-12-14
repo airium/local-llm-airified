@@ -71,8 +71,8 @@ two requests start immediately (`10.5 s` / `41.2 s` TTFT) and two finish in the 
 Complete the [shared setup and build](../../README.md#setup) once from the repository root, then:
 
 ```bash
-# Optional route-specific overrides (inherits shared paths from repo-root config.env)
-cp routes/qwen3.8fn-sm75-dp-tp2/config.example.env routes/qwen3.8fn-sm75-dp-tp2/config.env
+# Optional per-route config (copy default-matching template and edit GPU_DEVICES, PORT, etc.)
+cp routes/qwen3.8fn-sm75-dp-tp2/config.env.example routes/qwen3.8fn-sm75-dp-tp2/config.env
 
 # Launch interactively via the root TUI menu:
 bash launcher.sh

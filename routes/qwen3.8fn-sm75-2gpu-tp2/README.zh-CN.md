@@ -42,8 +42,8 @@ RTX 2080 Ti（SM75）** 上，采用张量并行（`--tp 2`）、内存专家卸
 先在仓库根目录完成一次[共享环境部署与构建](../../README.zh-CN.md#部署)，然后配置并启动：
 
 ```bash
-# 可选：添加本路线专属覆盖配置（模型、pack 等共享路径自动继承自根目录 config.env）
-cp routes/qwen3.8fn-sm75-2gpu-tp2/config.example.env routes/qwen3.8fn-sm75-2gpu-tp2/config.env
+# 可选：按需复制本路线默认配置模板并修改 GPU_DEVICES、PORT 等项
+cp routes/qwen3.8fn-sm75-2gpu-tp2/config.env.example routes/qwen3.8fn-sm75-2gpu-tp2/config.env
 
 # 使用根目录交互式菜单启动：
 bash launcher.sh

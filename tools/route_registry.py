@@ -39,13 +39,6 @@ def read_env_file(path: Path) -> dict[str, str]:
     return values
 
 
-def _gpu_count(value: str | None) -> int | None:
-    if not value:
-        return None
-    parts = [p.strip() for p in value.split(",") if p.strip()]
-    return len(parts) if parts else None
-
-
 def load_profile_data(profile_path: Path, root: Path, _seen: set[Path] | None = None) -> dict:
     resolved = profile_path.resolve()
     seen = set(_seen or ())
@@ -114,17 +107,6 @@ def describe_profile(profile_path: Path, root: Path | None = None) -> dict:
         "summary": " · ".join(bits),
         "data": data,
     }
-
-
-def _gpu_count_matches_route(count: int | None, route: dict) -> bool:
-    if count is None or count < 1:
-        return False
-    gpus = route.get("gpus")
-    if isinstance(gpus, int) and not isinstance(gpus, bool):
-        return count == gpus
-    min_gpus = int(route.get("min_gpus", 1))
-    gpu_step = int(route.get("gpu_step", 1))
-    return count >= min_gpus and count % gpu_step == 0
 
 
 def load_route(route_dir: Path, root: Path | None = None) -> dict:
@@ -218,30 +200,22 @@ def resolve_route(root: Path, route_id: str | None = None) -> dict:
 
 
 def effective_route_defaults(root: Path, route: dict) -> dict[str, str]:
-    """Compute effective display defaults using the same two-tier config.env rules as serve_route.sh."""
-    root_env = read_env_file(root / "config.env")
+    """Compute effective display defaults from this route's optional config.env."""
+    _ = root
     route_env = read_env_file(Path(route["dir"]) / "config.env")
-    merged = dict(root_env)
-    valid_profiles = {p["name"] for p in route["profiles"]}
-    if merged.get("PROFILE") and merged["PROFILE"] not in valid_profiles:
-        merged.pop("PROFILE", None)
-    if merged.get("GPU_DEVICES") and not _gpu_count_matches_route(_gpu_count(merged["GPU_DEVICES"]), route):
-        merged.pop("GPU_DEVICES", None)
-    merged.update(route_env)
     return {
-        "PROFILE": merged.get("PROFILE") or route["default_profile"],
-        "GPU_DEVICES": merged.get("GPU_DEVICES") or route["default_gpu_devices"],
-        "HOST": merged.get("HOST") or "127.0.0.1",
-        "PORT": merged.get("PORT") or "3893",
-        "VISION_MODE": merged.get("VISION_MODE") or "off",
-        "SERVED_NAME": merged.get("SERVED_NAME") or "orcarouter-qwen3.8-flash-next-q4-k-m",
+        "PROFILE": route_env.get("PROFILE") or route["default_profile"],
+        "GPU_DEVICES": route_env.get("GPU_DEVICES") or route["default_gpu_devices"],
+        "HOST": route_env.get("HOST") or "127.0.0.1",
+        "PORT": route_env.get("PORT") or "3893",
+        "VISION_MODE": route_env.get("VISION_MODE") or "off",
+        "SERVED_NAME": route_env.get("SERVED_NAME") or "orcarouter-qwen3.8-flash-next-q4-k-m",
     }
 
 
 def build_status(root: Path) -> dict[str, bool]:
-    """Check whether shared engine and vision binaries and host config exist."""
+    """Check whether shared engine and vision binaries exist."""
     return {
         "engine_built": (root / "build/sm75/strata").is_file(),
         "vision_built": (root / "build/vision-sm75/bin/strata-vision").is_file(),
-        "root_config": (root / "config.env").is_file(),
     }

@@ -6,9 +6,6 @@
 #   ROUTE_ID              Route identifier (matches folder name)
 #   ROUTE_DEFAULT_PROFILE Default profile stem in ROUTE_DIR/profiles/
 #   ROUTE_DEFAULT_GPUS    Default GPU_DEVICES list for this route (e.g. "2,3" or "0")
-#   ROUTE_EXPECTED_GPUS   Exact expected GPU count for validating inherited root config.env (optional)
-#   ROUTE_MIN_GPUS        Minimum GPU count for variable-GPU DP routes (optional)
-#   ROUTE_GPU_STEP        GPU count step/divisor for variable-GPU DP routes (default 1)
 
 set -euo pipefail
 
@@ -46,23 +43,14 @@ while (($#)); do
 done
 set -- ${passthrough[@]+"${passthrough[@]}"}
 
-_gpu_list_count() {
-  local raw="${1// /}"
-  [[ -n "$raw" ]] || { echo 0; return; }
-  local IFS=,
-  local parts=()
-  read -r -a parts <<< "$raw"
-  echo "${#parts[@]}"
-}
-
 if [[ -n "${CONFIG_FILE:-}" ]]; then
   # Explicit CONFIG_FILE mode: load only that file (isolated experiments / tests).
   set -a
   [[ ! -f "$CONFIG_FILE" ]] || source "$CONFIG_FILE"
   set +a
 else
-  # Two-tier default mode: optional repo-root config.env -> optional route config.env,
-  # while preserving explicit caller environment overrides.
+  # Per-route config mode: load optional routes/<route>/config.env while preserving
+  # explicit caller environment overrides.
   _caller_keys=(
     PROFILE GPU_DEVICES HOST PORT SERVED_NAME
     VISION_MODE VISION_CUDA_DEVICE VISION_MAX_TOKENS VISION_THREADS VISION_BIN VISION_LIBRARY_PATH
@@ -78,27 +66,6 @@ else
       _caller_env["$_k"]="${!_k}"
     fi
   done
-
-  if [[ -f "${ROOT}/config.env" ]]; then
-    set -a
-    source "${ROOT}/config.env"
-    set +a
-    # Do not let a foreign route's PROFILE or mismatched GPU count from root config.env break this route.
-    if [[ -n "${PROFILE:-}" && ! -f "${ROUTE_DIR}/profiles/${PROFILE}.json" ]]; then
-      unset PROFILE
-    fi
-    if [[ -n "${GPU_DEVICES:-}" ]]; then
-      _cnt=$(_gpu_list_count "$GPU_DEVICES")
-      if [[ -n "${ROUTE_EXPECTED_GPUS:-}" && "$_cnt" != "$ROUTE_EXPECTED_GPUS" ]]; then
-        unset GPU_DEVICES
-      elif [[ -n "${ROUTE_MIN_GPUS:-}" ]]; then
-        _step=${ROUTE_GPU_STEP:-1}
-        if (( _cnt < ROUTE_MIN_GPUS || _cnt % _step != 0 )); then
-          unset GPU_DEVICES
-        fi
-      fi
-    fi
-  fi
 
   if [[ -f "${ROUTE_DIR}/config.env" ]]; then
     set -a
@@ -141,7 +108,13 @@ export ROUTE_DIR ROUTE_ID PROFILE GPU_DEVICES RUNTIME_DIR
 [[ -z "${CPU_NUMA_POLICY:-}" ]] || export CPU_NUMA_POLICY
 [[ -z "${SERVED_NAME:-}" ]] || export SERVED_NAME
 
-PYTHON_BIN=${PYTHON_BIN:-python3}
+if [[ -z "${PYTHON_BIN:-}" ]]; then
+  if [[ -x "${ROOT}/.venv/bin/python" ]]; then
+    PYTHON_BIN="${ROOT}/.venv/bin/python"
+  else
+    PYTHON_BIN="python3"
+  fi
+fi
 case "$PYTHON_BIN" in
   /*) ;;
   */*) PYTHON_BIN="${ROOT}/${PYTHON_BIN}" ;;

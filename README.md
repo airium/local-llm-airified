@@ -183,22 +183,24 @@ bash routes/qwen3.8fn-sm75-1gpu/serve.sh --gpu 0 --port 3894
 
 **Run as your normal user, not with `sudo`.**
 
-### Two-tier `config.env`
+### Per-route `config.env`
 
-Configuration is split cleanly so you do not duplicate model or toolchain paths across routes:
+Each route has its own optional, Git-ignored `routes/<route>/config.env` (template matching every
+built-in default: `routes/<route>/config.env.example`), so you can switch routes or co-host two
+routes cleanly with zero cross-route interference:
 
-1. **Repository root `config.env`** (ignored by Git; template: [config.example.env](config.example.env)):
-   shared host settings (`MODEL_ROOT`, `TARGET_MODEL`, `PACK_DIR`, `DRAFT_PACK`, `PYTHON_BIN`,
-   `CUDA_TOOLKIT`, `PERSISTENT_CACHE_DIR`, `CPU_NUMA_POLICY`, `VISION_MODE`, `MMPROJ`, default
-   `HOST`/`PORT`).
-2. **Per-route `routes/<route>/config.env`** (ignored by Git; template in each route folder):
-   route-specific overrides (`PROFILE`, `GPU_DEVICES`, `PORT`, `VISION_MODE`, optional
-   `STRATA_HOST_CORE` / `STRATA_POOL_CORES`).
+1. **Built-in defaults:** Repo-local `.venv/bin/python`, `runtime/packs/orca-q4_k_m`,
+   `runtime/dflash2/…selq4.pack`, `runtime/routes/<route>/`, sibling `../models`,
+   `../strata-kv-caches`, `HOST=127.0.0.1`, `PORT=3893`, `CPU_NUMA_POLICY=auto`, `VISION_MODE=off`,
+   plus the route's `default_profile` and `default_gpu_devices`.
+2. **Per-route `routes/<route>/config.env`** (optional, ignored by Git): copy
+   `routes/<route>/config.env.example` and customize `GPU_DEVICES`, `PORT`, `HOST`, `VISION_MODE`,
+   `SERVED_NAME`, `PERSISTENT_CACHE_DIR`, or `STRATA_HOST_CORE` / `REPLICA_HOST_CORES`.
 3. **Environment variables and CLI flags** (`--profile`, `--gpu`, `--port`, `--host`, `--vision`)
-   always override both config files. Setting `CONFIG_FILE=/path/to/file.env` loads only that file
-   for isolated experiments.
+   always win. Setting `CONFIG_FILE=/path/to/file.env` loads only that file for isolated
+   experiments.
 
-Shared packs and drafters stay under repo-root `runtime/`; per-route resolved configs, engine logs,
+Shared packs and drafters default to repo-root `runtime/`; per-route resolved configs, engine logs,
 and NUMA lease records default to `runtime/routes/<route>/` unless `RUNTIME_DIR` is overridden.
 
 | Setting | Default / purpose |
@@ -209,10 +211,10 @@ and NUMA lease records default to `runtime/routes/<route>/` unless `RUNTIME_DIR`
 | `SERVED_NAME` | `orcarouter-qwen3.8-flash-next-q4-k-m` |
 | `MODEL_ROOT` | Sibling `../models`; `TARGET_MODEL` and `MMPROJ` override individual files |
 | `PACK_DIR` / `DRAFT_PACK` | `runtime/packs/orca-q4_k_m` / `runtime/dflash2/…selq4.pack` |
-| `PYTHON_BIN` | `.venv/bin/python` in the template |
+| `PYTHON_BIN` | Auto-selects repo-local `.venv/bin/python` when present, else `python3` |
 | `CPU_NUMA_POLICY` | `auto`; `off` disables EPYC/NPS4 placement |
 | `PERSISTENT_CACHE_DIR` / `_GIB` / `_MIN_TOKENS` | Sibling `../strata-kv-caches` / `64` / `1024` |
-| `VISION_MODE` / `VISION_MAX_TOKENS` | `cpu` in the template (`off`, `cpu` or `gpu`) / `auto` (1024 CPU, 4096 GPU) |
+| `VISION_MODE` / `VISION_MAX_TOKENS` | `off` (`off`, `cpu` or `gpu`; set `cpu` after `build-vision.sh`) / `auto` (1024 CPU, 4096 GPU) |
 | `STRATA_HOST_CORE` / `STRATA_POOL_CORES` | Optional explicit CPU pinning (e.g. disjoint cores when co-hosting two routes) |
 | `REPLICA_HOST_CORES` | Optional comma-separated per-replica `--host-core` CPU IDs for `dp-*` routes (one CPU ID per replica, matching each GPU's PCIe NUMA node) |
 

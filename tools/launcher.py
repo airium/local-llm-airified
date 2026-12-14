@@ -63,12 +63,11 @@ def format_route_list(root: Path, routes: list[dict]) -> str:
         "Airified Strata routes",
         f"  Engine binary : {'ready (build/sm75/strata)' if status['engine_built'] else 'missing (run: bash build.sh)'}",
         f"  Vision reader : {'ready (build/vision-sm75/bin/strata-vision)' if status['vision_built'] else 'missing (run: bash build-vision.sh)'}",
-        f"  Root config   : {'config.env present' if status['root_config'] else 'none (using defaults / route config.env)'}",
         "",
     ]
     for route in routes:
         eff = effective_route_defaults(root, route)
-        cfg_tag = "route config.env" if route["has_route_config"] else "inherited/default"
+        cfg_tag = "config.env" if route["has_route_config"] else "defaults"
         lines.append(
             f"* {route['id']}  [{route['gpus']} GPU · {route['concurrency']}]  ({cfg_tag})"
         )
@@ -112,8 +111,7 @@ def run_plain_menu(root: Path, routes: list[dict]) -> list[str] | None:
         print("\n=== Airified Strata Launcher ===")
         print(
             f"Engine: {'ready' if status['engine_built'] else 'MISSING'} | "
-            f"Vision: {'ready' if status['vision_built'] else 'MISSING'} | "
-            f"Root config.env: {'yes' if status['root_config'] else 'no'}"
+            f"Vision: {'ready' if status['vision_built'] else 'MISSING'}"
         )
         print("\nSelect a route:")
         for idx, route in enumerate(routes, 1):
@@ -285,10 +283,8 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
             _safe_addstr(stdscr, 0, 1, "Airified Strata Launcher", c_title)
             eng_txt = "engine:ready" if status["engine_built"] else "engine:MISSING"
             vis_txt = "vision:ready" if status["vision_built"] else "vision:MISSING"
-            cfg_txt = "root-config:yes" if status["root_config"] else "root-config:no"
             _safe_addstr(stdscr, 1, 1, eng_txt, c_ok if status["engine_built"] else c_warn)
             _safe_addstr(stdscr, 1, 1 + len(eng_txt) + 3, vis_txt, c_ok if status["vision_built"] else c_warn)
-            _safe_addstr(stdscr, 1, 1 + len(eng_txt) + len(vis_txt) + 6, cfg_txt, curses.A_DIM)
             _safe_addstr(stdscr, 2, 0, "-" * max(0, w - 1), curses.A_DIM)
 
             if screen == "routes":
@@ -296,7 +292,7 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
                 y = 5
                 for idx, route in enumerate(routes):
                     marker = ">" if idx == route_idx else " "
-                    cfg_mark = "[route cfg]" if route["has_route_config"] else "[default]  "
+                    cfg_mark = "[config.env]" if route["has_route_config"] else "[defaults]  "
                     line = f"{marker} {route['id']:<26} {str(route['gpus']):>4} GPU  {route['concurrency']:<13} {cfg_mark} {route['title']}"
                     _safe_addstr(stdscr, y, 1, line, c_sel if idx == route_idx else curses.A_NORMAL)
                     y += 1

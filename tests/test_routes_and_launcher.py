@@ -1,4 +1,4 @@
-"""Tests for routes/ discovery, two-tier config precedence, 1-GPU rendering, and launcher.sh."""
+"""Tests for routes/ discovery, per-route config precedence, default templates, 1-GPU/DP rendering, and launcher.sh."""
 import json
 import os
 from pathlib import Path
@@ -385,7 +385,38 @@ class RouteRegistryAndLauncher(unittest.TestCase):
         self.assertIsNone(par_static)
         self.assertEqual(note_static, "")
 
-    def test_two_tier_config_inheritance_foreign_guard_and_per_route_manifest(self):
+    def test_route_config_env_example_matches_builtin_defaults(self):
+        routes = route_registry.discover_routes(ROOT)
+        with tempfile.TemporaryDirectory() as temp:
+            for route in routes:
+                example = Path(route["dir"]) / "config.env.example"
+                self.assertTrue(example.is_file(), f"Missing {example}")
+                base_env = self._clean_env()
+                base_env.update(
+                    PYTHON_BIN=sys.executable,
+                    RUNTIME_DIR=str(Path(temp) / route["id"]),
+                )
+                r_default = subprocess.run(
+                    ["bash", route["serve_sh"], "--print-config"],
+                    env={**base_env, "CONFIG_FILE": "/dev/null"},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(r_default.returncode, 0, f"{route['id']} default failed: {r_default.stderr}")
+                r_example = subprocess.run(
+                    ["bash", route["serve_sh"], "--print-config"],
+                    env={**base_env, "CONFIG_FILE": str(example)},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(r_example.returncode, 0, f"{route['id']} example failed: {r_example.stderr}")
+                self.assertEqual(
+                    json.loads(r_example.stdout),
+                    json.loads(r_default.stdout),
+                    f"{route['id']}/config.env.example drifted from built-in defaults",
+                )
+
+    def test_per_route_config_precedence_isolation_and_per_route_manifest(self):
         with tempfile.TemporaryDirectory() as temp:
             fake = Path(temp)
             shutil.copytree(ROOT / "tools", fake / "tools")
@@ -395,20 +426,18 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             (fake / "vendor/strata/terminal/serve").mkdir(parents=True)
             (fake / "vendor/strata/terminal/serve/server.py").write_text("")
             (fake / "upstream.json").write_text(json.dumps({"revision": "root", "path": "vendor/strata"}))
-            # Root config.env carries 2-GPU TP2 PROFILE & GPU_DEVICES=0,1 plus shared host settings.
+            # A stray repo-root config.env must be ignored so routes never bleed into each other.
             (fake / "config.env").write_text(
                 "PROFILE=q4km-int8kv-256k-dflash2-sm75-tp2-16k-hcnative-persistent\n"
                 "GPU_DEVICES=0,1\n"
                 "HOST=0.0.0.0\n"
                 "PORT=4000\n"
                 "VISION_MODE=cpu\n"
-                f"MODEL_ROOT={fake / 'shared-models'}\n"
-                f"PYTHON_BIN={sys.executable}\n"
-                "CPU_NUMA_POLICY=off\n"
             )
             env = self._clean_env()
+            env.update(PYTHON_BIN=sys.executable, CPU_NUMA_POLICY="off")
 
-            # 1. 1-GPU route inherits shared MODEL_ROOT/PORT/VISION_MODE while ignoring foreign TP2 PROFILE & 2-GPU list.
+            # 1. Without a route-local config.env, each route uses its own built-in defaults (ignoring root config.env).
             r1 = subprocess.run(
                 ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh"), "--print-config"],
                 env=env,
@@ -418,15 +447,27 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             self.assertEqual(r1.returncode, 0, r1.stderr)
             c1 = json.loads(r1.stdout)
             self.assertEqual(c1["gpu"], [0])
-            self.assertEqual(c1["port"], 4000)
-            self.assertEqual(c1["host"], "0.0.0.0")
-            self.assertFalse(c1["vision"]["gpu"])
-            self.assertTrue(c1["args"][c1["args"].index("--native") + 1].startswith(str(fake / "shared-models")))
+            self.assertEqual(c1["port"], 3893)
+            self.assertEqual(c1["host"], "127.0.0.1")
+            self.assertNotIn("vision", c1)
             self.assertIn("runtime/routes/qwen3.8fn-sm75-1gpu/", c1["log"])
 
-            # 2. Route-local config.env overrides root config.env.
+            r_dp1 = subprocess.run(
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-dp-1gpu/serve.sh"), "--print-config"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_dp1.returncode, 0, r_dp1.stderr)
+            self.assertEqual(
+                json.loads(r_dp1.stdout)["replicas"],
+                [{"gpus": [0]}, {"gpus": [1]}, {"gpus": [2]}, {"gpus": [3]}],
+            )
+
+            # 2. Route-local config.env configures only that route.
             (fake / "routes/qwen3.8fn-sm75-1gpu/config.env").write_text(
-                "GPU_DEVICES=2\nPORT=4001\nVISION_MODE=off\n"
+                "GPU_DEVICES=2\nHOST=0.0.0.0\nPORT=4001\nVISION_MODE=cpu\n"
+                f"MODEL_ROOT={fake / 'custom-models'}\n"
                 "PROFILE=q4km-int8kv-256k-dflash2-sm75-1gpu-auto\n"
             )
             r2 = subprocess.run(
@@ -438,13 +479,15 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             self.assertEqual(r2.returncode, 0, r2.stderr)
             c2 = json.loads(r2.stdout)
             self.assertEqual(c2["gpu"], [2])
+            self.assertEqual(c2["host"], "0.0.0.0")
             self.assertEqual(c2["port"], 4001)
-            self.assertNotIn("vision", c2)
+            self.assertFalse(c2["vision"]["gpu"])
+            self.assertTrue(c2["args"][c2["args"].index("--native") + 1].startswith(str(fake / "custom-models")))
             self.assertNotIn("slot_save_path", c2)
 
             # 3. Caller env overrides route config.env, and CLI flags override caller env.
             r3 = subprocess.run(
-                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh"), "--gpu", "3", "--port", "4003", "--vision", "cpu", "--print-config"],
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh"), "--gpu", "3", "--port", "4003", "--vision", "off", "--print-config"],
                 env={**env, "PORT": "4002", "GPU_DEVICES": "1"},
                 capture_output=True,
                 text=True,
@@ -453,7 +496,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             c3 = json.loads(r3.stdout)
             self.assertEqual(c3["gpu"], [3])
             self.assertEqual(c3["port"], 4003)
-            self.assertFalse(c3["vision"]["gpu"])
+            self.assertNotIn("vision", c3)
 
             # 4. Optional per-route upstream.json automatically overrides UPSTREAM_MANIFEST.
             alt_src = fake / "alt-strata"
@@ -472,24 +515,19 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             c4 = json.loads(r4.stdout)
             self.assertEqual(Path(c4["cwd"]), alt_src / "terminal")
 
-            # 5. Variable-GPU routes inherit valid root GPU counts (0,1 -> DP=2 on dp-1gpu) and ignore undersized ones (0,1 -> default 0,1,2,3 on dp-tp2).
-            r_dp1 = subprocess.run(
-                ["bash", str(fake / "routes/qwen3.8fn-sm75-dp-1gpu/serve.sh"), "--print-config"],
-                env=env,
+            # 5. serve_route.sh auto-selects repo-local .venv/bin/python when PYTHON_BIN is unset.
+            venv_bin = fake / ".venv/bin"
+            venv_bin.mkdir(parents=True)
+            (venv_bin / "python").symlink_to(sys.executable)
+            env_auto = {k: v for k, v in env.items() if k != "PYTHON_BIN"}
+            r5 = subprocess.run(
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh"), "--print-config"],
+                env=env_auto,
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(r_dp1.returncode, 0, r_dp1.stderr)
-            self.assertEqual(json.loads(r_dp1.stdout)["replicas"], [{"gpus": [0]}, {"gpus": [1]}])
-
-            r_dptp = subprocess.run(
-                ["bash", str(fake / "routes/qwen3.8fn-sm75-dp-tp2/serve.sh"), "--print-config"],
-                env=env,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(r_dptp.returncode, 0, r_dptp.stderr)
-            self.assertEqual(json.loads(r_dptp.stdout)["replicas"], [{"gpus": [0, 1]}, {"gpus": [2, 3]}])
+            self.assertEqual(r5.returncode, 0, r5.stderr)
+            self.assertEqual(json.loads(r5.stdout)["gpu"], [2])
 
     def test_plain_menu_selects_route_profile_and_overrides(self):
         import contextlib, io
