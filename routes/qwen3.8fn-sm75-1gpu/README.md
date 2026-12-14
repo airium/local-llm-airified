@@ -3,8 +3,9 @@
 [English](README.md) · [简体中文](README.zh-CN.md) · [Repository overview](../../README.md)
 
 Single-card deployment for **Qwen3.8-Flash-Next** (`Q4_K_M`) on **one 22 GiB RTX 2080 Ti (SM75)**
-using the shared promoted Strata `0.1.78` SM75 build, full 256K INT8 KV context, DFlash2 speculative
-decoding, adaptive GPU expert caching, and RAM expert offload.
+using the shared promoted Strata `0.1.78` SM75 build, **32K prefill chunking**, full 256K INT8 KV
+context, DFlash2 speculative decoding, adaptive GPU expert caching, RAM expert offload, and
+restart-surviving `v2` prefix persistence.
 
 ## Target configuration
 
@@ -16,52 +17,49 @@ decoding, adaptive GPU expert caching, and RAM expert offload.
 | Context | **262144 cells** (eight reserved by the engine) |
 | Speculative decoding | Strata **DFlash2** drafter pack, confidence 0.5 |
 | Parallelism | **1 GPU** (`tp=1`, `STRATA_PEER_HEAD_SPLIT=0`); **one request at a time** |
-| Prefill | `auto` (**8192-token** chunks on 22 GiB 2080 Ti, borrowing 912 cache slots / 2.76 GiB) |
+| Prefill | **32768-token** chunks (`--prefill 32768`, borrowing 2,654 cache slots / 8.08 GiB during prefill; `auto` 8192-token profiles also included) |
 | Vision | F16 projector on the **CPU** recommended (`VISION_MODE=cpu`) to keep VRAM for the expert cache |
-| Session reuse | Native `v2` single-stage (`0:48`) persistent prefix snapshots (`-persistent` default; see notes below) |
+| Session reuse | Native `v2` single-stage (`0:48`) persistent prefix snapshots (`-persistent` default; verified byte-exact across restarts) |
 
 ## Performance
 
-Measured on **1× RTX 2080 Ti 22 GiB** (SM75, PCIe 3.0 x16, EPYC 7B13 NPS4) alongside our two-GPU
-baselines on the same OrcaRouter `Q4_K_M` checkpoint:
+Measured uncontended on **1× RTX 2080 Ti 22 GiB** (SM75, PCIe 3.0 x16, EPYC 7B13 NPS4, 2-run
+fresh-process mean) using the exact same raw-token harness as `qwen3.8fn-sm75-2gpu-tp2` on the same
+OrcaRouter `Q4_K_M` checkpoint:
 
 | Route | GPUs | 32K code | 128K code | 32K prose | 128K prose |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **This route (`qwen3.8fn-sm75-1gpu`, client stream)** | **1** | **1220.5 / 91.50** | **1185.9 / 91.78** | **1235.8 / 63.26** | **1190.2 / 76.78** |
-| *This route (native engine counters)* | *1* | *1222.0 / 91.40* | *1186.5 / 91.67* | *1237.5 / 63.25* | *1190.8 / 76.72* |
+| **Default (`qwen3.8fn-sm75-1gpu`, `--prefill 32768`, client stream)** | **1** | **1952 / 98.67** | **1906 / 99.24** | **1983 / 80.91** | **1907 / 76.55** |
+| *Default (native engine counters)* | *1* | *1956 / 98.55* | *1908 / 99.08* | *1987 / 80.87* | *1909 / 76.48* |
+| *Earlier `auto` (8192) profile, contended host (28 cores)* | *1* | *1221 / 91.50* | *1186 / 91.78* | *1236 / 63.26* | *1190 / 76.78* |
 | 2× 2080 Ti `0.1.78` SM75 layer-split (uncontended) | 2 | 2137 / 91.43 | 2465 / 93.87 | 2186 / 79.12 | 2482 / 76.96 |
 | 2× 2080 Ti `0.1.78` NVLink TP2 (`qwen3.8fn-sm75-2gpu-tp2`) | 2 | 3333 / 121.25 | 3288 / 122.80 | 3412 / 106.34 | 3302 / 102.74 |
 
 Cells show **prefill / decode tokens/s** for **32768 or 131072 cold input tokens and 1024 natural
 output tokens** (greedy, normal EOS, no prefix reuse, warm-up excluded).
 
-### Observed resource & concurrency notes
+### Observed resource, alignment & validation notes
 
-- **Peak GPU VRAM:** **21,360 MiB** (`20.86 GiB`) on a 22 GiB 2080 Ti (**895 MiB** free after
-  loading, **811 MiB** free after 6-token CUDA graph capture). Ordinary 11 GiB 2080 Ti cards cannot
-  fit this profile.
-- **Decode expert cache hit rate:** **72.0%–75.4%** across the four matrix cases despite holding
-  only 16.4% of experts in VRAM (`4,038` slots), allowing single-card decode to match 2× layer-split
-  on code and 128K prose (~75% of 2× TP2).
-- **Measurement conditions:** The benchmark ran with disjoint CPU cores (`STRATA_HOST_CORE=last`,
-  `STRATA_POOL_CORES=9-15,24-30,40-46,56-62`, 96.5–100% 4-node NUMA locality) while a separate live
-  TP2 instance on GPUs 0/1 served active traffic during `128k-prose`, `32k-code`, and `128k-code`
-  (with 72.0 GiB host RAM free and 0 swap across both resident instances). `32k-prose` ran while
-  GPUs 0/1 were idle and reflects lower DFlash2 acceptance (`62.5%` vs. `67.7%`) and initial
-  adaptive-cache warm-up (`34.4` vs. `29.5 ms/window`).
-- **Optional 32K prefill chunking (`…-32k-hcnative-persistent`):** Strata's `auto` heuristic caps
-  prefill chunks at `8192` tokens on SM75 (`cc < 8.0`). Explicitly setting `--prefill 32768` borrows
-  `2,654` of the `4,038` expert slots (`8.08 GiB` of `12.31 GiB`) during prefill and leaves
-  `777–861 MiB` VRAM free (`21,394 MiB` peak). Measured on a single 22 GiB replica in our 4-GPU
-  Stage 3 study (16 striped cores, shared arena), `--prefill 32768` raised cold prefill to
-  **1,644.5 / 97.2 tok/s** (32K code) and **1,680.7 / 76.3 tok/s** (32K prose), **1,813–1,821 tok/s**
-  prefill at 128K (two active replicas), and passed a full-window **260,651-token** needle check
-  (`1,796.4 tok/s` native prefill, `ORBIT-9421` recovered verbatim). Because standalone 64-core
-  single-card runs were not separately re-timed across all eight cells, `auto` remains this route's
-  default while the `32k` profiles are included ready to select.
-- **Persistence status:** The `-persistent` profile uses the engine's native `v2` single-stage
-  (`0:48`) codec; the Stage 1 matrix above ran cold (`--prompt-cache 0`), so single-GPU restart
-  reuse has not been separately re-timed on this route.
+- **Peak GPU VRAM & RAM:** **21,394 MiB** (`20.89 GiB`) on a 22 GiB 2080 Ti (**861 MiB** free after
+  loading, **777 MiB** free after 6-token CUDA graph capture; peak power `271 W`); **156.6 GiB** RAM
+  free out of 256 GiB (~**100 GiB** used, `100.0%` 4-node NUMA locality, `0` swap, `19.5 s` cold
+  startup). Ordinary 11 GiB 2080 Ti cards cannot fit this route.
+- **Decode expert cache hit rate:** **72.0%–76.3%** despite holding only 16.4% of experts in VRAM
+  (`4,038` slots), surpassing 2× 2080 Ti layer-split on code decode (`98.7–99.2` vs. `91.4–93.9 tok/s`)
+  and reaching 75–81% of 2× NVLink TP2 decode.
+- **Alignment with `4gpu-dp4` C=1:** Under the `/v1/chat/completions` streaming harness used for the
+  4-GPU concurrency study (whose chat template adds ~24 tokens, pushing `32,792` tokens across the
+  `32,768` chunk boundary into two `16,396`-token chunks and `131,096` into five `26,219`-token
+  chunks), standalone `1gpu` measures **1652 / 96.7** (32K code), **1649 / 78.6** (32K prose),
+  **1831 / 98.7** (128K code), and **1830 / 75.9** (128K prose) — matching `qwen3.8fn-sm75-4gpu-dp4`
+  C=1 (`1645 / 97.2`, `1681 / 76.3`) within 1–2%.
+- **Full-window 262K verification:** Verified **260,651 cold input tokens** (`1,796.4 tok/s` native
+  prefill) + `229` output tokens (`74.0 tok/s`), needle `ORBIT-9421` recovered verbatim at `21,394 MiB`
+  peak VRAM and `0` swap.
+- **Restart prefix reuse (`STRATA_SESSION_VERIFY=1`):** Verified byte-exact `v2` single-stage
+  (`0:48`) save/restore (`246 ms` save, `381 ms` restore) on `q4km-int8kv-256k-dflash2-sm75-1gpu-32k-hcnative-persistent`:
+  a fresh process reused **6,361 / 6,386** tokens (`prompt_tokens_details.cached_tokens=6361`),
+  cutting turn wall time from `6.86 s` to `1.44 s`.
 
 ## Quick start
 
@@ -81,7 +79,8 @@ bash routes/qwen3.8fn-sm75-1gpu/serve.sh --gpu 2 --port 3894
 ```
 
 When co-hosting this route alongside a 2-GPU instance on one 64-core EPYC host, set disjoint cores
-in `routes/qwen3.8fn-sm75-1gpu/config.env`:
+in `routes/qwen3.8fn-sm75-1gpu/config.env` (`STRATA_HOST_CORE` accepts `first`, `last`, or a numeric
+CPU ID matching the card's local PCIe NUMA node):
 
 ```bash
 STRATA_HOST_CORE=last
@@ -94,7 +93,7 @@ All profiles live in [`profiles/`](profiles/):
 
 | Profile | Use |
 | --- | --- |
-| `…-sm75-1gpu-auto-persistent` (**default**) | Single 22 GiB SM75 card, `auto` prefill (`8192` tokens), native HC reads, SM75 kernels, persistent `v2` prefixes. |
-| `…-sm75-1gpu-auto` | Same single-card SM75 route without automatic disk prefix snapshots. |
-| `…-sm75-1gpu-32k-hcnative-persistent` | Single 22 GiB SM75 card with explicit `--prefill 32768` (+35–53% prefill, 262K verified at `21,394 MiB` peak VRAM) and persistent `v2` prefixes. |
-| `…-sm75-1gpu-32k-hcnative` | Same 32K-prefill single-card SM75 profile without automatic disk prefix snapshots. |
+| `…-sm75-1gpu-32k-hcnative-persistent` (**default**) | Single 22 GiB SM75 card, `--prefill 32768`, native HC reads, SM75 kernels, verified persistent `v2` prefixes. |
+| `…-sm75-1gpu-32k-hcnative` | Same 32K-prefill single-card SM75 route without automatic disk prefix snapshots. |
+| `…-sm75-1gpu-auto-persistent` | Conservative `auto` (`8192`-token) prefill chunking (borrows fewer slots during prefill) with persistent `v2` prefixes. |
+| `…-sm75-1gpu-auto` | Conservative `auto` (`8192`-token) prefill chunking without automatic disk prefix snapshots. |

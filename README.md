@@ -24,7 +24,7 @@ All routes currently target [OrcaRouter Qwen3.8-Flash-Next-Uncensored GGUF](http
 | Route | GPUs / Topology | Concurrency | 32K code | 128K code | 32K prose | 128K prose | Peak VRAM / RAM | Guide |
 | --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
 | **`qwen3.8fn-sm75-2gpu-tp2`** *(default)* | 2× 2080 Ti 22 GiB, NVLink `--tp 2` *(layer-split fallbacks included)* | 1 req | **3333 / 121.25** | **3288 / 122.80** | **3412 / 106.34** | **3302 / 102.74** | 20.86 / 20.91 GiB · ~113 GiB | [README](routes/qwen3.8fn-sm75-2gpu-tp2/README.md) |
-| **`qwen3.8fn-sm75-1gpu`** | 1× 2080 Ti 22 GiB, standalone *(32K prefill profiles included)* | 1 req | **1220.5 / 91.50** | **1185.9 / 91.78** | **1235.8 / 63.26** | **1190.2 / 76.78** | 20.86 GiB · ~112 GiB | [README](routes/qwen3.8fn-sm75-1gpu/README.md) |
+| **`qwen3.8fn-sm75-1gpu`** | 1× 2080 Ti 22 GiB, standalone (`--prefill 32768`) | 1 req | **1952 / 98.67** | **1906 / 99.24** | **1983 / 80.91** | **1907 / 76.55** | 20.89 GiB · ~100 GiB | [README](routes/qwen3.8fn-sm75-1gpu/README.md) |
 
 ### Concurrent multi-replica routes (4 GPUs, shared 4-node NUMA RAM arena)
 
@@ -39,8 +39,15 @@ latency on two NVLink pairs.
 
 Cells show **prefill / decode tokens/s** for **32768 or 131072 cold input tokens and 1024 natural
 output tokens** (greedy sampling, normal EOS, no prefix reuse, model loading and warm-up excluded).
-In the 4-GPU table, `agg PP` is wave input tokens / TTFT wall span and `sum TG` is the sum of
-concurrent streaming decode rates (`109.8×2` denotes two in-flight requests per wave on `DP=2`).
+Both single-request routes are uncontended 2-run means on exact `32,768` / `131,072` raw token
+fixtures; the 4-GPU concurrency table uses `/v1/chat/completions` streaming (whose chat template adds
+~24 tokens, splitting `32,792` tokens across the 32K chunk boundary into two `16.4K` chunks).
+Under that identical `/v1/chat/completions` C=1 harness, standalone `1gpu` (**1652 / 96.7** 32K code,
+**1649 / 78.6** prose) matches `4gpu-dp4` C=1 (**1645 / 97.2**, **1681 / 76.3**), and standalone
+`2gpu-tp2` (**3291 / 125.3** 32K code, **3224 / 96.3** prose) matches `4gpu-dp2-tp2` C=1
+(**3289 / 127.7**, **3258 / 100.1**). In the 4-GPU table, `agg PP` is wave input tokens / TTFT wall
+span and `sum TG` is the sum of concurrent streaming decode rates (`109.8×2` denotes two in-flight
+requests per wave on `DP=2`).
 Strata versions its C++ engine (`0.1.x`) separately from its GitHub release tags (`v0.2.x`):
 [upstream `3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5)
 is 62 commits after [`v0.2.29`](https://github.com/Niko1221/Strata/releases/tag/v0.2.29) and reports

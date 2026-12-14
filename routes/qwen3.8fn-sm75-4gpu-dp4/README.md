@@ -45,6 +45,7 @@ live `/v1/chat/completions` streaming (`reasoning_effort=none`, greedy, cold uni
 | Upstream `dp4` shared (before Patch #7) | 146.8 GiB (0) | 46 s | 1076.3 / 64.0 | 1074.6 / 52.6 | 53.9 s (2133 / 96.3) | 69.5 s (`31.4..32.2s` · 4070 · 31.8 / 127.4) | 138.0 s (2284 / 96.8) | 154.9 s (`116.5..118.5s` · 4423 · 32.2 / 128.9) |
 | Reference: `PP=4 --batch 4` (18,483 slots) | 151.9 GiB (0) | 40 s | 3973.9 / 89.8 | 3982.1 / 71.4 | 42.5 s (2644 / 87.7) | 63.7 s (`8.7..41.9s` · 3133 · 31.5 / 125.8) | 87.7 s (3769 / 72.5) | 139.2 s (`24.5..116.9s` · 4486 · 23.1 / 92.3) |
 | Reference: `DP=2 × TP=2` shared (Patch #7) | 151.8 GiB (0) | 36 s | 3288.9 / 127.7 | 3258.0 / 100.1 | 20.2 s (6327 / 236.3) | 40.2 s (`10.5..30.9s` · 4240 · 109.8×2) | 50.6 s (6425 / 227.4) | 101.6 s (`41.2..93.3s` · 5618 · 109.6×2) |
+| Reference: standalone `1gpu` (`--prefill 32768`, same API) | 156.6 GiB (0) | 20 s | 1652.4 / 96.7 | 1649.4 / 78.6 | — | — | *C=1: 1831 / 98.7 (code), 1830 / 75.9 (prose)* | — |
 
 `agg PP` is total wave input tokens divided by wave TTFT wall span; `sum TG` is the sum of per-request
 streaming decode rates during concurrent execution (all 4 streams overlap directly in `DP=4`).

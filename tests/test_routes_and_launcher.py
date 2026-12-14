@@ -44,7 +44,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
         self.assertEqual(by_id["qwen3.8fn-sm75-4gpu-dp2-tp2"]["gpus"], 4)
         self.assertEqual(
             by_id["qwen3.8fn-sm75-1gpu"]["profiles"][0]["name"],
-            "q4km-int8kv-256k-dflash2-sm75-1gpu-auto-persistent",
+            "q4km-int8kv-256k-dflash2-sm75-1gpu-32k-hcnative-persistent",
         )
         self.assertEqual(
             by_id["qwen3.8fn-sm75-4gpu-dp4"]["profiles"][0]["name"],
@@ -124,7 +124,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             self.assertEqual(cfg["port"], 3894)
             self.assertNotIn("--tp", cfg["args"])
             self.assertNotIn("layer_split", cfg)
-            self.assertEqual(cfg["args"][cfg["args"].index("--prefill") + 1], "auto")
+            self.assertEqual(cfg["args"][cfg["args"].index("--prefill") + 1], "32768")
             self.assertEqual(cfg["env"]["STRATA_PEER_HEAD_SPLIT"], "0")
             self.assertEqual(cfg["env"]["STRATA_HOST_CORE"], "last")
             self.assertEqual(cfg["env"]["STRATA_POOL_CORES"], "9-15,24-30,40-46,56-62")
