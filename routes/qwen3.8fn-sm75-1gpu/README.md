@@ -47,12 +47,12 @@ output tokens** (greedy, normal EOS, no prefix reuse, warm-up excluded).
   startup). Ordinary 11 GiB 2080 Ti cards cannot fit this route.
 - **Decode expert cache hit rate:** **76.5%–79.9%** with `--kv-grow` (up from `72.0%–76.3%` static KV),
   pushing single-card code decode past **102 tok/s** and 32K prose prefill past **2,040 tok/s**.
-- **Alignment with `4gpu-dp4` C=1:** Under the `/v1/chat/completions` streaming harness used for the
-  4-GPU concurrency study (whose chat template adds ~24 tokens, pushing `32,792` tokens across the
+- **Alignment with `dp-1gpu` C=1:** Under the `/v1/chat/completions` streaming harness used for the
+  multi-replica concurrency study (whose chat template adds ~24 tokens, pushing `32,792` tokens across the
   `32,768` chunk boundary into two `16,396`-token chunks and `131,096` into five `26,219`-token
   chunks), standalone `1gpu` with `--kv-grow` measures **1683 / 96.7** (32K code), **1684 / 77.9**
   (32K prose), **1836 / 102.4** (128K code), and **1840 / 78.6** (128K prose) — matching
-  `qwen3.8fn-sm75-4gpu-dp4` C=1 (`1698 / 99.2`, `1726 / 78.7`) within ~1–2%.
+  `qwen3.8fn-sm75-dp-1gpu` C=1 (`1698–1702 / 99.2–100.9`, `1726–1743 / 78.7–80.5`) within ~1–2%.
 - **Full-window 262K grow + trim verification:** Verified `short → 32K → 260,220-token needle → short`
   in one process (`4,979 → 4,887 → 4,043 → 4,979` expert slots), needle `ORBIT-9421` recovered
   verbatim, peak `21,392 MiB` VRAM, `0` swap, cleanly trimming KV back to `8,192` cells afterward.

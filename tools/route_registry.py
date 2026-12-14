@@ -46,12 +46,48 @@ def _gpu_count(value: str | None) -> int | None:
     return len(parts) if parts else None
 
 
-def describe_profile(profile_path: Path) -> dict:
+def load_profile_data(profile_path: Path, root: Path, _seen: set[Path] | None = None) -> dict:
+    resolved = profile_path.resolve()
+    seen = set(_seen or ())
+    if resolved in seen:
+        raise ValueError(f"Cyclic profile extends: {resolved}")
+    seen.add(resolved)
+    data = json.loads(resolved.read_text(encoding="utf-8"))
+    parent_ref = data.pop("extends", None)
+    if not parent_ref:
+        return data
+    parent_path = (root / parent_ref).resolve() if not Path(parent_ref).is_absolute() else Path(parent_ref).resolve()
+    base = load_profile_data(parent_path, root, seen)
+    merged = dict(base)
+    base_env = dict(base.get("environment") or {})
+    child_env = data.get("environment")
+    for k, v in data.items():
+        if k == "environment":
+            continue
+        if v is None:
+            merged.pop(k, None)
+        else:
+            merged[k] = v
+    if isinstance(child_env, dict):
+        for ek, ev in child_env.items():
+            if ev is None:
+                base_env.pop(ek, None)
+            else:
+                base_env[ek] = ev
+    if base_env:
+        merged["environment"] = base_env
+    return merged
+
+
+def describe_profile(profile_path: Path, root: Path | None = None) -> dict:
     """Return compact metadata for one profile JSON file."""
-    data = json.loads(profile_path.read_text(encoding="utf-8"))
+    base_root = root or profile_path.resolve().parents[3]
+    data = load_profile_data(profile_path, base_root)
     bits: list[str] = []
     replicas = data.get("replicas")
-    if isinstance(replicas, int) and replicas > 1:
+    if replicas == "auto":
+        bits.append("DP=auto")
+    elif isinstance(replicas, int) and replicas > 1:
         bits.append(f"DP={replicas}")
     if "tp" in data:
         tp = data["tp"]
@@ -80,7 +116,18 @@ def describe_profile(profile_path: Path) -> dict:
     }
 
 
-def load_route(route_dir: Path) -> dict:
+def _gpu_count_matches_route(count: int | None, route: dict) -> bool:
+    if count is None or count < 1:
+        return False
+    gpus = route.get("gpus")
+    if isinstance(gpus, int) and not isinstance(gpus, bool):
+        return count == gpus
+    min_gpus = int(route.get("min_gpus", 1))
+    gpu_step = int(route.get("gpu_step", 1))
+    return count >= min_gpus and count % gpu_step == 0
+
+
+def load_route(route_dir: Path, root: Path | None = None) -> dict:
     """Load and validate one route directory."""
     meta_path = route_dir / "route.json"
     if not meta_path.is_file():
@@ -91,8 +138,23 @@ def load_route(route_dir: Path) -> dict:
             raise ValueError(f"{meta_path} missing required field: {field}")
     if meta["id"] != route_dir.name:
         raise ValueError(f"{meta_path} id {meta['id']!r} does not match directory name {route_dir.name!r}")
-    if isinstance(meta["gpus"], bool) or not isinstance(meta["gpus"], int) or meta["gpus"] < 1:
-        raise ValueError(f"{meta_path} gpus must be an integer >= 1")
+    gpus_val = meta["gpus"]
+    if isinstance(gpus_val, bool):
+        raise ValueError(f"{meta_path} gpus cannot be a boolean")
+    if isinstance(gpus_val, int):
+        if gpus_val < 1:
+            raise ValueError(f"{meta_path} gpus must be >= 1")
+        min_gpus = gpus_val
+        gpu_step = 1
+    elif isinstance(gpus_val, str) and gpus_val.strip():
+        min_gpus = meta.get("min_gpus")
+        gpu_step = meta.get("gpu_step", 1)
+        if isinstance(min_gpus, bool) or not isinstance(min_gpus, int) or min_gpus < 1:
+            raise ValueError(f"{meta_path} variable gpus requires integer min_gpus >= 1")
+        if isinstance(gpu_step, bool) or not isinstance(gpu_step, int) or gpu_step < 1:
+            raise ValueError(f"{meta_path} gpu_step must be an integer >= 1")
+    else:
+        raise ValueError(f"{meta_path} gpus must be an integer >= 1 or a non-empty label with min_gpus")
     serve_script = route_dir / "serve.sh"
     if not serve_script.is_file():
         raise ValueError(f"Route {meta['id']} missing serve.sh")
@@ -102,16 +164,19 @@ def load_route(route_dir: Path) -> dict:
     profile_files = sorted(profiles_dir.glob("*.json"))
     if not profile_files:
         raise ValueError(f"Route {meta['id']} has no profile JSON files")
-    profiles = [describe_profile(p) for p in profile_files]
+    repo_root = root or route_dir.resolve().parents[1]
+    profiles = [describe_profile(p, repo_root) for p in profile_files]
     default_profile = meta["default_profile"]
     names = [p["name"] for p in profiles]
     if default_profile not in names:
         raise ValueError(f"Route {meta['id']} default_profile {default_profile!r} not found in profiles/")
     profiles.sort(key=lambda item: (0 if item["name"] == default_profile else 1, item["name"]))
-    default_gpus = meta.get("default_gpu_devices") or ",".join(str(i) for i in range(meta["gpus"]))
+    default_gpus = meta.get("default_gpu_devices") or ",".join(str(i) for i in range(min_gpus))
     custom_manifest = route_dir / "upstream.json"
     return {
         **meta,
+        "min_gpus": min_gpus,
+        "gpu_step": gpu_step,
         "order": int(meta.get("order", 100)),
         "default_gpu_devices": str(default_gpus),
         "dir": str(route_dir),
@@ -134,7 +199,7 @@ def discover_routes(root: Path) -> list[dict]:
     for entry in sorted(routes_root.iterdir()):
         if not entry.is_dir() or not (entry / "route.json").is_file():
             continue
-        found.append(load_route(entry))
+        found.append(load_route(entry, root))
     found.sort(key=lambda r: (r["order"], r["id"]))
     return found
 
@@ -160,7 +225,7 @@ def effective_route_defaults(root: Path, route: dict) -> dict[str, str]:
     valid_profiles = {p["name"] for p in route["profiles"]}
     if merged.get("PROFILE") and merged["PROFILE"] not in valid_profiles:
         merged.pop("PROFILE", None)
-    if merged.get("GPU_DEVICES") and _gpu_count(merged["GPU_DEVICES"]) != route["gpus"]:
+    if merged.get("GPU_DEVICES") and not _gpu_count_matches_route(_gpu_count(merged["GPU_DEVICES"]), route):
         merged.pop("GPU_DEVICES", None)
     merged.update(route_env)
     return {

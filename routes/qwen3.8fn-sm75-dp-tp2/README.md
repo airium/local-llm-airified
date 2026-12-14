@@ -1,28 +1,29 @@
-# Route: `qwen3.8fn-sm75-4gpu-dp2-tp2`
+# Route: `qwen3.8fn-sm75-dp-tp2`
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [Repository overview](../../README.md)
 
-Low-latency 4-GPU concurrent deployment for **Qwen3.8-Flash-Next** (`Q4_K_M`) on **four 22 GiB RTX
-2080 Ti (SM75)** cards wired as **two NVLink pairs** (e.g., `0-1` and `2-3`), running **two TP=2
-replicas (`DP=2 × TP=2`)** over one shared 4-node NUMA-placed `/dev/shm` expert arena, `mmap` shared
-PLE table, NUMA-striped 32-core replica pools, full 256K INT8 KV per pair, and DFlash2 speculative
-decoding.
+Low-latency multi-replica deployment for **Qwen3.8-Flash-Next** (`Q4_K_M`) on **any even `N ≥ 4`
+22 GiB RTX 2080 Ti (SM75)** cards wired as **NVLink pairs** (e.g., `0-1` and `2-3`), running
+**`N/2` TP=2 replicas (`DP=N/2 × TP=2`, derived automatically from `--gpu`)** over one shared 4-node
+NUMA-placed `/dev/shm` expert arena, `mmap` shared PLE table, NUMA-striped replica CPU pools, full
+256K INT8 KV per pair, and DFlash2 speculative decoding.
 
 ## When to pick this route
 
-- **Pick `qwen3.8fn-sm75-4gpu-dp2-tp2`** when serving **1–2 concurrent users/agents** (with occasional
-  bursts to 4) and **single-request latency** is top priority: **10 s TTFT** at 32K (**3,289 tok/s**
-  solo, **6,327–6,604 tok/s** at C=2) and **100–128 tok/s** per stream, while using **~100 GiB RAM**
-  (identical footprint to one 2-GPU instance, leaving ~152 GiB free on a 256 GiB host).
-- **Pick [`qwen3.8fn-sm75-4gpu-dp4`](../qwen3.8fn-sm75-4gpu-dp4/README.md)** when running **3–4
-  simultaneous streams** continuously or when your cards lack NVLink bridges.
+- **Pick `qwen3.8fn-sm75-dp-tp2`** when serving **1–2 concurrent users/agents** per two NVLink pairs
+  (with occasional bursts) and **single-request latency** is top priority: **10 s TTFT** at 32K
+  (**3,289 tok/s** solo, **6,327–6,604 tok/s** at C=2) and **100–128 tok/s** per stream, while using
+  **~104 GiB RAM** (identical footprint to one 2-GPU instance, leaving ~152 GiB free on a 256 GiB host).
+- **Pick [`qwen3.8fn-sm75-dp-1gpu`](../qwen3.8fn-sm75-dp-1gpu/README.md)** when running **3–4
+  simultaneous streams** continuously, using 2–3 GPUs for `DP=2/3`, or when your cards lack NVLink
+  bridges.
 
 ## Target configuration
 
 | Component | Default |
 | --- | --- |
 | Target model | [OrcaRouter Qwen3.8-Flash-Next-Uncensored GGUF](https://huggingface.co/orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF), **Q4_K_M** (three shards) |
-| Parallelism | **2 replicas × NVLink `--tp 2`** (`DP=2 × TP=2`, `STRATA_PEER_HEAD_SPLIT=1`); **2 concurrent requests** in flight (burst requests queue cleanly across both pairs via Patch #7's cold-queue router fix) |
+| Parallelism | **`N/2` replicas × NVLink `--tp 2`** (`"replicas": "auto"`, `N ≥ 4` even, `STRATA_PEER_HEAD_SPLIT=1`); **`N/2` concurrent requests** in flight (burst requests queue cleanly across pairs via Patch #7's cold-queue router fix) |
 | Shared RAM layout | **One shared `/dev/shm` expert arena (~75 GiB)** placed 100% across all 4 EPYC NPS4 NUMA nodes (Patch #7) + **`--ple-io mmap`** shared PLE (~32.8 GiB) → **~100–104 GiB total RAM** (a private-arena profile is also included for ≥256 GiB hosts) |
 | CPU scheduling | `replica_cpus=true`, `replica_cpu_stripe=true`: each replica gets an exclusive 32-core slice striped across all 4 NUMA nodes (8 cores/node on 64-core EPYC); optional `REPLICA_HOST_CORES` pins each pair's host thread to its local PCIe NUMA node |
 | Experts | Top-10,090 hot experts balanced per NVLink pair (`4,913 + 5,177` slots, **92–97%** decode hit rate) |
@@ -40,11 +41,11 @@ cold unique prefixes with `cached_tokens=0`, **1,024 natural output tokens** per
 
 | Variant | RAM free (swap) | Startup | C=1 32K code (PP / TG) | C=1 32K prose (PP / TG) | C=2 32K wall (agg PP / sum TG) | C=4 32K wall (TTFT · agg PP · per-req TG) | C=2 128K wall (agg PP / sum TG) | C=4 128K wall (TTFT · agg PP · per-req TG) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Default (`dp2-tp2-16k-hcnative-shared`)** | **151.8 GiB (0)** | **36 s** | **3288.9 / 127.7** | **3258.0 / 100.1** | **20.2 s** (**6327 / 236.3**) | **40.2 s** (`10.5..30.9s` · 4240 · **109.8×2**) | **50.6 s** (**6425 / 227.4**) | **101.6 s** (`41.2..93.3s` · 5618 · **109.6×2**) |
-| `dp2-tp2-32k-hcnative-shared` | 151.0 GiB (0) | 34 s | 3292.0 / 122.0 | 3260.1 / 99.9 | 20.1 s (6348 / 233.2) | 41.0 s (`10.5..31.0s` · 4234 · 113.6×2) | **49.2 s** (**6604 / 224.2**) | **99.7 s** (`40.2..91.2s` · **5749** · 109.3×2) |
-| `dp2-tp2-16k-hcnative-private` (2 private arenas) | 75.6 GiB (0) | 38 s | 3294.7 / 109.0 | 3282.9 / 91.0 | 20.9 s (6396 / 211.4) | 40.0 s (`10.3..30.4s` · 4317 · 108.1×2) | 50.9 s (6438 / 212.8) | 101.4 s (`41.0..91.0s` · 5764 · 110.6×2) |
+| **Default (`dp-tp2-16k-hcnative-shared`, 4 GPUs)** | **151.8 GiB (0)** | **36 s** | **3288.9 / 127.7** | **3258.0 / 100.1** | **20.2 s** (**6327 / 236.3**) | **40.2 s** (`10.5..30.9s` · 4240 · **109.8×2**) | **50.6 s** (**6425 / 227.4**) | **101.6 s** (`41.2..93.3s` · 5618 · **109.6×2**) |
+| `dp-tp2-32k-hcnative-shared` | 151.0 GiB (0) | 34 s | 3292.0 / 122.0 | 3260.1 / 99.9 | 20.1 s (6348 / 233.2) | 41.0 s (`10.5..31.0s` · 4234 · 113.6×2) | **49.2 s** (**6604 / 224.2**) | **99.7 s** (`40.2..91.2s` · **5749** · 109.3×2) |
+| `dp-tp2-16k-hcnative-private` (2 private arenas) | 75.6 GiB (0) | 38 s | 3294.7 / 109.0 | 3282.9 / 91.0 | 20.9 s (6396 / 211.4) | 40.0 s (`10.3..30.4s` · 4317 · 108.1×2) | 50.9 s (6438 / 212.8) | 101.4 s (`41.0..91.0s` · 5764 · 110.6×2) |
 | Upstream `dp2-tp2` shared (before Patch #7) | 151.7 GiB (0) | 40 s | 3299.0 / 105.5 | 3221.4 / 85.1 | *r0 crashed* | 83.4 s *(1 replica)* | 51.3 s (6440 / 185.0) | 154.9 s *(1+3 queue bug)* |
-| Reference: `DP=4` shared + `--kv-grow` (`qwen3.8fn-sm75-4gpu-dp4`) | 143.4 GiB (0) | 36 s | 1697.8 / 99.2 | 1726.1 / 78.7 | 32.5 s (3428 / 173.9) | **34.5 s** (`19.3..19.7s` · **6671** · **77.5×4**) | 85.4 s (3673 / 167.2) | **87.6 s** (`70.8..73.1s` · **7171** · **74.0×4**) |
+| Reference: `DP=4` shared + `--kv-grow` (`qwen3.8fn-sm75-dp-1gpu`) | 143.4 GiB (0) | 36 s | 1697.8 / 99.2 | 1726.1 / 78.7 | 32.5 s (3428 / 173.9) | **34.5 s** (`19.3..19.7s` · **6671** · **77.5×4**) | 85.4 s (3673 / 167.2) | **87.6 s** (`70.8..73.1s` · **7171** · **74.0×4**) |
 | Reference: standalone `2gpu-tp2` (same API) | ~152 GiB (0) | 23 s | 3290.9 / 125.3 | 3224.2 / 96.3 | — | — | *C=1: 3268 / 125.2 (code), 3260 / 97.7 (prose)* | — |
 
 At `C=4`, `DP=2 × TP=2` runs two waves of two concurrent requests (`×2` in flight simultaneously), so
@@ -71,15 +72,15 @@ Complete the [shared setup and build](../../README.md#setup) once from the repos
 
 ```bash
 # Optional route-specific overrides (inherits shared paths from repo-root config.env)
-cp routes/qwen3.8fn-sm75-4gpu-dp2-tp2/config.example.env routes/qwen3.8fn-sm75-4gpu-dp2-tp2/config.env
+cp routes/qwen3.8fn-sm75-dp-tp2/config.example.env routes/qwen3.8fn-sm75-dp-tp2/config.env
 
 # Launch interactively via the root TUI menu:
 bash launcher.sh
 
-# Or launch directly via CLI (order GPU_DEVICES as two NVLink pairs: pair0_a,pair0_b,pair1_a,pair1_b):
-bash launcher.sh --route qwen3.8fn-sm75-4gpu-dp2-tp2 --print-config
-bash launcher.sh --route qwen3.8fn-sm75-4gpu-dp2-tp2 --gpu 0,1,2,3 --port 3896
-bash routes/qwen3.8fn-sm75-4gpu-dp2-tp2/serve.sh --vision cpu
+# Or launch directly via CLI (order GPU_DEVICES as NVLink pairs: p0a,p0b,p1a,p1b,...):
+bash launcher.sh --route qwen3.8fn-sm75-dp-tp2 --print-config
+bash launcher.sh --route qwen3.8fn-sm75-dp-tp2 --gpu 0,1,2,3 --port 3896
+bash routes/qwen3.8fn-sm75-dp-tp2/serve.sh --vision cpu
 ```
 
 ### Optional GPU-local host core pinning (EPYC NPS4)
@@ -87,7 +88,7 @@ bash routes/qwen3.8fn-sm75-4gpu-dp2-tp2/serve.sh --vision cpu
 Check `nvidia-smi topo -m` to verify which pairs share NVLink (`NV2`) and their `NUMA Affinity`.
 To pin each pair's host thread to its local PCIe NUMA node (example for a 64-core EPYC 7B13 where
 `0-1` sits on Node 3/2 and `2-3` sits on Node 1/0), set in
-`routes/qwen3.8fn-sm75-4gpu-dp2-tp2/config.env`:
+`routes/qwen3.8fn-sm75-dp-tp2/config.env`:
 
 ```bash
 GPU_DEVICES=0,1,2,3
@@ -96,19 +97,19 @@ REPLICA_HOST_CORES=48,8
 
 ## Profiles
 
-All profiles live in [`profiles/`](profiles/):
+All profiles live in [`profiles/`](profiles/) and extend [`presets/q4km-sm75-base.json`](../../presets/q4km-sm75-base.json):
 
 | Profile | Use |
 | --- | --- |
-| `…-sm75-dp2-tp2-16k-hcnative-shared` (**default**) | `DP=2 × TP=2` over two NVLink pairs, 4-node NUMA shared `/dev/shm` arena, `mmap` PLE, striped 32-core pools, `--prefill 16384`. Best C=1–2 latency and ~100 GiB RAM. |
-| `…-sm75-dp2-tp2-32k-hcnative-shared` | Same shared-arena `DP=2 × TP=2` route with `--prefill 32768` (slightly faster 128K prefill: `6,604 tok/s` at C=2, `99.7 s` at C=4). |
-| `…-sm75-dp2-tp2-16k-hcnative-private` | Two private 4-node NUMA expert arenas (`replica_shared_arena=false`); requires ≥192 GiB RAM (~180 GiB used) if `/dev/shm` is unavailable. |
+| `…-sm75-dp-tp2-16k-hcnative-shared` (**default**) | `DP=auto × TP=2` over NVLink pairs (`N ≥ 4` even), 4-node NUMA shared `/dev/shm` arena, `mmap` PLE, striped CPU pools, `--prefill 16384`. Best C=1–2 latency and ~104 GiB RAM. |
+| `…-sm75-dp-tp2-32k-hcnative-shared` | Same shared-arena `DP=auto × TP=2` route with `--prefill 32768` (slightly faster 128K prefill: `6,604 tok/s` at C=2, `99.7 s` at C=4). |
+| `…-sm75-dp-tp2-16k-hcnative-private` | Private 4-node NUMA expert arenas per replica (`replica_shared_arena=false`); requires ≥192 GiB RAM (~180 GiB used on 2 replicas) if `/dev/shm` is unavailable. |
 
 ## Troubleshooting
 
-- **NVLink pairing:** Replica 0 takes the first two IDs in `GPU_DEVICES`, Replica 1 takes the last
-  two. If paired GPUs lack NVLink P2P, `--tp 2` will refuse to start; reorder `GPU_DEVICES` to match
-  `nvidia-smi topo -m` or switch to [`qwen3.8fn-sm75-4gpu-dp4`](../qwen3.8fn-sm75-4gpu-dp4/README.md).
+- **NVLink pairing:** Each consecutive pair of IDs in `GPU_DEVICES` forms one `--tp 2` replica. If
+  paired GPUs lack NVLink P2P, `--tp 2` will refuse to start; reorder `GPU_DEVICES` to match
+  `nvidia-smi topo -m` or switch to [`qwen3.8fn-sm75-dp-1gpu`](../qwen3.8fn-sm75-dp-1gpu/README.md).
 - **Shared memory (`/dev/shm`) size:** Ensure `df -h /dev/shm` has at least **85 GiB** free for the
   shared-arena profiles, or switch to the `-private` profile on ≥256 GiB hosts.
 - For shared troubleshooting (`sudo`, RAM budget, `numad`), see the [repository README](../../README.md#troubleshooting).

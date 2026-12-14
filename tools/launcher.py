@@ -297,7 +297,7 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
                 for idx, route in enumerate(routes):
                     marker = ">" if idx == route_idx else " "
                     cfg_mark = "[route cfg]" if route["has_route_config"] else "[default]  "
-                    line = f"{marker} {route['id']:<28} {route['gpus']} GPU  {route['concurrency']:<11} {cfg_mark} {route['title']}"
+                    line = f"{marker} {route['id']:<26} {str(route['gpus']):>4} GPU  {route['concurrency']:<13} {cfg_mark} {route['title']}"
                     _safe_addstr(stdscr, y, 1, line, c_sel if idx == route_idx else curses.A_NORMAL)
                     y += 1
 

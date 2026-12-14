@@ -45,6 +45,45 @@ def resolve_route_context():
     return rdir, pdir, meta
 
 
+def load_profile_json(profile_path: Path, root: Path, _seen: set[Path] | None = None) -> dict:
+    resolved = profile_path.resolve()
+    seen = set(_seen or ())
+    if resolved in seen:
+        raise SystemExit(f"Cyclic profile extends: {resolved}")
+    seen.add(resolved)
+    data = json.loads(resolved.read_text(encoding="utf-8"))
+    parent_ref = data.pop("extends", None)
+    if not parent_ref:
+        return data
+    parent_path = (root / parent_ref).resolve() if not Path(parent_ref).is_absolute() else Path(parent_ref).resolve()
+    try:
+        parent_path.relative_to(root.resolve())
+    except ValueError:
+        raise SystemExit(f"Profile extends must stay within repository root: {parent_ref!r}") from None
+    if not parent_path.is_file():
+        raise SystemExit(f"Base preset not found: {parent_path}")
+    base = load_profile_json(parent_path, root, seen)
+    merged = dict(base)
+    base_env = dict(base.get("environment") or {})
+    child_env = data.get("environment")
+    for k, v in data.items():
+        if k == "environment":
+            continue
+        if v is None:
+            merged.pop(k, None)
+        else:
+            merged[k] = v
+    if isinstance(child_env, dict):
+        for ek, ev in child_env.items():
+            if ev is None:
+                base_env.pop(ek, None)
+            else:
+                base_env[ek] = ev
+    if base_env:
+        merged["environment"] = base_env
+    return merged
+
+
 route_dir, profiles_dir, route_meta = resolve_route_context()
 default_profile = (route_meta or {}).get(
     "default_profile",
@@ -56,7 +95,7 @@ if "/" in profile_name or "\\" in profile_name:
 profile_path = profiles_dir / (profile_name + ".json")
 if not profile_path.is_file():
     raise SystemExit(f"Profile not found: {profile_path}")
-profile = json.loads(profile_path.read_text())
+profile = load_profile_json(profile_path, ROOT)
 model_root = Path(path("MODEL_ROOT", "../models"))
 first = path("TARGET_MODEL", str(model_root / "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF/Qwen3.8-Flash-Next-Uncensored-Q4_K_M-00001-of-00003.gguf"))
 pack = path("PACK_DIR", "runtime/packs/orca-q4_k_m")
@@ -126,9 +165,9 @@ if kv_grow:
     if has_split or (has_tp and profile["tp"] > 1):
         raise SystemExit("profile kv_grow requires single-GPU replicas (tp=1, no layer_split)")
     args.append("--kv-grow")
-replicas = profile.get("replicas", 1)
-if isinstance(replicas, bool) or not isinstance(replicas, int) or replicas < 1:
-    raise SystemExit("profile replicas must be an integer >= 1")
+replicas_raw = profile.get("replicas", 1)
+if replicas_raw != "auto" and (isinstance(replicas_raw, bool) or not isinstance(replicas_raw, int) or replicas_raw < 1):
+    raise SystemExit("profile replicas must be 'auto' or an integer >= 1")
 default_gpus = (route_meta or {}).get("default_gpu_devices", "2,3")
 gpu_raw = os.environ.get("GPU_DEVICES") or default_gpus
 try:
@@ -137,10 +176,25 @@ except ValueError:
     raise SystemExit(f"GPU_DEVICES must be a comma-separated list of GPU indices (got {gpu_raw!r})") from None
 if not gpu_list:
     raise SystemExit("GPU_DEVICES must list at least one GPU index")
-if has_tp:
-    expected_gpus = profile["tp"] * replicas
-    if len(gpu_list) != expected_gpus:
-        raise SystemExit(f"profile requires {expected_gpus} GPU(s) (replicas={replicas}, tp={profile['tp']}), got GPU_DEVICES={gpu_raw!r}")
+if replicas_raw == "auto":
+    if not has_tp:
+        raise SystemExit("profile replicas='auto' requires tp (not layer_split)")
+    tp_val = profile["tp"]
+    if len(gpu_list) % tp_val != 0 or len(gpu_list) // tp_val < 2:
+        raise SystemExit(
+            f"profile requires at least 2 replicas (a multiple of tp={tp_val}, >= {tp_val * 2} GPU(s)), got GPU_DEVICES={gpu_raw!r}"
+        )
+    replicas = len(gpu_list) // tp_val
+else:
+    replicas = replicas_raw
+    if has_tp:
+        expected_gpus = profile["tp"] * replicas
+        if len(gpu_list) != expected_gpus:
+            raise SystemExit(
+                f"profile requires {expected_gpus} GPU(s) (replicas={replicas}, tp={profile['tp']}), got GPU_DEVICES={gpu_raw!r}"
+            )
+if replicas > 1 and len(set(gpu_list)) != len(gpu_list):
+    raise SystemExit(f"GPU_DEVICES cannot contain duplicate GPU indices for multi-replica mode (got {gpu_raw!r})")
 if profile.get("persistent_cache") and replicas > 1:
     raise SystemExit("profile persistent_cache is not supported with multi-replica data parallelism")
 if profile.get("persistent_cache"):

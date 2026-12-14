@@ -6,7 +6,9 @@
 #   ROUTE_ID              Route identifier (matches folder name)
 #   ROUTE_DEFAULT_PROFILE Default profile stem in ROUTE_DIR/profiles/
 #   ROUTE_DEFAULT_GPUS    Default GPU_DEVICES list for this route (e.g. "2,3" or "0")
-#   ROUTE_EXPECTED_GPUS   Expected GPU count for validating inherited root config.env (optional)
+#   ROUTE_EXPECTED_GPUS   Exact expected GPU count for validating inherited root config.env (optional)
+#   ROUTE_MIN_GPUS        Minimum GPU count for variable-GPU DP routes (optional)
+#   ROUTE_GPU_STEP        GPU count step/divisor for variable-GPU DP routes (default 1)
 
 set -euo pipefail
 
@@ -85,9 +87,15 @@ else
     if [[ -n "${PROFILE:-}" && ! -f "${ROUTE_DIR}/profiles/${PROFILE}.json" ]]; then
       unset PROFILE
     fi
-    if [[ -n "${ROUTE_EXPECTED_GPUS:-}" && -n "${GPU_DEVICES:-}" ]]; then
-      if [[ "$(_gpu_list_count "$GPU_DEVICES")" != "$ROUTE_EXPECTED_GPUS" ]]; then
+    if [[ -n "${GPU_DEVICES:-}" ]]; then
+      _cnt=$(_gpu_list_count "$GPU_DEVICES")
+      if [[ -n "${ROUTE_EXPECTED_GPUS:-}" && "$_cnt" != "$ROUTE_EXPECTED_GPUS" ]]; then
         unset GPU_DEVICES
+      elif [[ -n "${ROUTE_MIN_GPUS:-}" ]]; then
+        _step=${ROUTE_GPU_STEP:-1}
+        if (( _cnt < ROUTE_MIN_GPUS || _cnt % _step != 0 )); then
+          unset GPU_DEVICES
+        fi
       fi
     fi
   fi

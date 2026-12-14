@@ -25,8 +25,10 @@ engine experiments without disturbing a deployment. Deployment itself is in the 
 - `build.sh` verifies the revision and applies only the declared series. Conflicting or undeclared
   edits are preserved and reported, never reset. `build/sm75/BUILD.json` records source, patch and
   payload hashes.
-- Deployment recipes live one level deep under `routes/<model>-<arch>-<gpus>-<topo>/`, managed by
-  root `launcher.sh` (`tools/launcher.py` + `tools/route_registry.py`).
+- Deployment recipes live one level deep under `routes/<route-id>/`, managed by
+  root `launcher.sh` (`tools/launcher.py` + `tools/route_registry.py`). Shared SM75 profile
+  defaults live in `presets/` (for example `presets/q4km-sm75-base.json`) and are inherited via
+  `"extends"`.
 - Upstream's own agent instructions remain in `vendor/strata/AGENTS.md`.
 
 ## Adding or modifying a route
@@ -34,8 +36,12 @@ engine experiments without disturbing a deployment. Deployment itself is in the 
 Each route folder under `routes/<route-id>/` contains:
 
 - `route.json`: launcher metadata (`id` matching the folder name, `title`, `model`, `hardware`,
-  `gpus`, `concurrency`, `default_gpu_devices`, `default_profile`, `summary`, optional `order`).
-- `profiles/*.json`: portable profile definitions for that route.
+  `gpus`, optional `min_gpus` / `gpu_step` for variable-GPU DP routes, `concurrency`,
+  `default_gpu_devices`, `default_profile`, `summary`, optional `order`).
+- `profiles/*.json`: portable profile definitions for that route. Profiles may declare
+  `"extends": "presets/<file>.json"` (relative to the repository root) to inherit shared SM75
+  engine/environment flags, and multi-replica DP profiles may set `"replicas": "auto"` to derive
+  `replicas = len(gpu_devices) // tp` dynamically from `--gpu` / `GPU_DEVICES`.
 - `serve.sh`: standalone entrypoint. Single-instance routes can source `../../tools/serve_route.sh`;
   multi-worker or custom-routed topologies can implement their own launcher inside `serve.sh`.
 - `config.example.env`, `README.md`, and `README.zh-CN.md`: route-specific overrides and guides.
