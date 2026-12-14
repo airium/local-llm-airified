@@ -529,6 +529,57 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             self.assertEqual(r5.returncode, 0, r5.stderr)
             self.assertEqual(json.loads(r5.stdout)["gpu"], [2])
 
+    def test_relative_runtime_dir_and_engine_lib_resolve_before_chdir(self):
+        with tempfile.TemporaryDirectory() as temp:
+            fake = Path(temp) / "repo"
+            outside_cwd = Path(temp) / "outside"
+            outside_cwd.mkdir()
+            shutil.copytree(ROOT / "tools", fake / "tools")
+            shutil.copytree(ROOT / "routes", fake / "routes")
+            shutil.copytree(ROOT / "presets", fake / "presets")
+            (fake / "upstream.json").write_text(json.dumps({"revision": "root", "path": "vendor/strata"}))
+            (fake / "build/sm75").mkdir(parents=True)
+            (fake / "build/sm75/strata").write_text("")
+            (fake / "runtime/packs/orca-q4_k_m/tokenizer").mkdir(parents=True)
+            (fake / "runtime/dflash2").mkdir(parents=True)
+            (fake / "runtime/dflash2/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack").write_text("")
+            model = fake / "models/model.gguf"
+            model.parent.mkdir(parents=True)
+            model.write_text("")
+            server_dir = fake / "vendor/strata/terminal/serve"
+            server_dir.mkdir(parents=True)
+            (server_dir / "__init__.py").write_text("")
+            (server_dir / "server.py").write_text(
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                "cfg_path = sys.argv[sys.argv.index('--config') + 1]\n"
+                "data = json.loads(Path(cfg_path).read_text())\n"
+                "print(json.dumps({'cfg_path': cfg_path, 'cwd': os.getcwd(), 'ld': os.environ['LD_LIBRARY_PATH'], 'gpu': data['gpu']}))\n"
+            )
+            (fake / "routes/qwen3.8fn-sm75-1gpu/config.env").write_text(
+                f"TARGET_MODEL={model}\n"
+                "RUNTIME_DIR=runtime/routes/qwen3.8fn-sm75-1gpu\n"
+                "ENGINE_LIBRARY_PATH=build/sm75\n"
+                "CPU_NUMA_POLICY=off\n"
+            )
+            env = self._clean_env()
+            env["PYTHON_BIN"] = sys.executable
+            res = subprocess.run(
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh")],
+                cwd=str(outside_cwd),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            got = json.loads(res.stdout)
+            expected_cfg = str((fake / "runtime/routes/qwen3.8fn-sm75-1gpu/resolved.json").resolve())
+            self.assertEqual(Path(got["cfg_path"]).resolve(), Path(expected_cfg))
+            self.assertTrue(Path(got["cfg_path"]).is_absolute())
+            self.assertEqual(Path(got["cwd"]).resolve(), (fake / "vendor/strata/terminal").resolve())
+            self.assertIn(str((fake / "build/sm75").resolve()), got["ld"].split(os.pathsep))
+            self.assertEqual(got["gpu"], [0])
+
     def test_plain_menu_selects_route_profile_and_overrides(self):
         import contextlib, io
         routes = route_registry.discover_routes(ROOT)

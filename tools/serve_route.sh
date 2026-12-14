@@ -100,6 +100,10 @@ fi
 PROFILE=${PROFILE:-"${ROUTE_DEFAULT_PROFILE}"}
 GPU_DEVICES=${GPU_DEVICES:-"${ROUTE_DEFAULT_GPUS}"}
 RUNTIME_DIR=${RUNTIME_DIR:-"${ROOT}/runtime/routes/${ROUTE_ID}"}
+case "$RUNTIME_DIR" in
+  /*) ;;
+  *) RUNTIME_DIR="${ROOT}/${RUNTIME_DIR}" ;;
+esac
 
 export ROUTE_DIR ROUTE_ID PROFILE GPU_DEVICES RUNTIME_DIR
 [[ -z "${VISION_MODE:-}" ]] || export VISION_MODE
@@ -129,7 +133,12 @@ mkdir -p "$RUNTIME_DIR"
 resolved="${RUNTIME_DIR}/resolved.json"
 "$PYTHON_BIN" "${ROOT}/tools/render_config.py" --check > "${resolved}.tmp"
 mv -- "${resolved}.tmp" "$resolved"
-export LD_LIBRARY_PATH=${ENGINE_LIBRARY_PATH:-"${ROOT}/build/sm75"}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
+_engine_lib_path=${ENGINE_LIBRARY_PATH:-"${ROOT}/build/sm75"}
+case "$_engine_lib_path" in
+  /*) ;;
+  *) _engine_lib_path="${ROOT}/${_engine_lib_path}" ;;
+esac
+export LD_LIBRARY_PATH="${_engine_lib_path}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 SOURCE=$("$PYTHON_BIN" "${ROOT}/tools/source_config.py" --terminal)
 cd -- "$SOURCE"
