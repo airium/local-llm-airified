@@ -10,7 +10,8 @@
     "patches/multi-rank-session-persistence.patch",
     "patches/automatic-persistent-prefix-cache.patch",
     "patches/multi-replica-numa-shared-arena.patch",
-    "patches/cuda-kv-grow-vram-fit-guard.patch"
+    "patches/cuda-kv-grow-vram-fit-guard.patch",
+    "patches/qwen4-35b-q4lite-and-sm75-q8.patch"
   ],
   "dependencies": [],
   "build": {
@@ -20,6 +21,7 @@
     "q6k_experts": true,
     "conversation_tests": true,
     "geometry": "flash_next",
+    "geometries": ["flash_next", "q4_lite"],
     "ggml_provider": "vendored-strata"
   }
 }

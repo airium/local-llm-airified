@@ -1,0 +1,13 @@
+{
+  "id": "qwen4-35b-sm75-1gpu",
+  "order": 60,
+  "geometry": "q4_lite",
+  "title": "Qwen4-35B-A3B Q8_0 · 1× 2080 Ti Standalone",
+  "model": "Unsloth Qwen4-35B-A3B Q8_0 (262K INT8 KV, RadixArk Q4_0-selq4 DFlash2)",
+  "hardware": "1× RTX 2080 Ti 22 GiB (SM75), PCIe 3.0 x16, >=64 GiB RAM",
+  "gpus": 1,
+  "concurrency": "1 request",
+  "default_gpu_devices": "0",
+  "default_profile": "q8-int8kv-256k-dflash2-sm75-1gpu-32k-persistent",
+  "summary": "Single-card 22 GiB Q8_0 (--prefill 32768, --kv-grow, native DF2 head, 5,362 slots, ~54 GiB RAM): 3,320-3,545 tok/s PP, 125.8-177.3 tok/s TG."
+}

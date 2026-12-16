@@ -96,11 +96,36 @@ profile_path = profiles_dir / (profile_name + ".json")
 if not profile_path.is_file():
     raise SystemExit(f"Profile not found: {profile_path}")
 profile = load_profile_json(profile_path, ROOT)
+geometry = str(profile.get("geometry") or (route_meta or {}).get("geometry") or "flash_next")
+if geometry not in ("flash_next", "q4_lite"):
+    raise SystemExit(f"Unsupported profile geometry: {geometry!r}")
 model_root = Path(path("MODEL_ROOT", "../models"))
-first = path("TARGET_MODEL", str(model_root / "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF/Qwen3.8-Flash-Next-Uncensored-Q4_K_M-00001-of-00003.gguf"))
-pack = path("PACK_DIR", "runtime/packs/orca-q4_k_m")
-draft = path("DRAFT_PACK", "runtime/dflash2/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack")
-engine = path("SERVER_BIN", "build/sm75/strata")
+if geometry == "q4_lite":
+    default_model = "runtime/models/qwen4-35b-a3b-q8_0-trunk40.gguf"
+    default_ple = str(model_root / "unsloth/Qwen4-35B-A3B-GGUF/Q8_0/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf")
+    default_pack = "runtime/packs/qwen4-35b-q8_0"
+    default_draft = "runtime/dflash2/qwen4-35b-a3b-radixark-dflash2.q4_0-selq4.pack"
+    default_mtp = "runtime/mtp/qwen4-35b-unsloth-q4_k-native"
+    default_engine = "build/sm75-q4lite/strata"
+    default_profile_bin = str(SOURCE / "data/qwen4_strp_ranks.bin")
+    default_served_name = "qwen4-35b-a3b-q8-0"
+    default_mmproj = str(model_root / "unsloth/Qwen4-35B-A3B-GGUF/mmproj-F16.gguf")
+else:
+    default_model = str(model_root / "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF/Qwen3.8-Flash-Next-Uncensored-Q4_K_M-00001-of-00003.gguf")
+    default_ple = None
+    default_pack = "runtime/packs/orca-q4_k_m"
+    default_draft = "runtime/dflash2/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack"
+    default_mtp = "runtime/mtp/orca-q4_k_m"
+    default_engine = "build/sm75/strata"
+    default_profile_bin = str(SOURCE / "data/expert-profile.bin")
+    default_served_name = "orcarouter-qwen3.8-flash-next-q4-k-m"
+    default_mmproj = None
+first = path("TARGET_MODEL", default_model)
+ple_gguf = path("PLE_GGUF", default_ple if default_ple is not None else first)
+pack = path("PACK_DIR", default_pack)
+draft = path("DRAFT_PACK", default_draft)
+mtp_dir = path("MTP_DIR", default_mtp)
+engine = path("SERVER_BIN", default_engine)
 default_runtime = f"runtime/routes/{route_meta['id']}" if route_meta else "runtime"
 runtime = Path(path("RUNTIME_DIR", default_runtime))
 runtime.mkdir(parents=True, exist_ok=True)
@@ -113,7 +138,10 @@ for key in [
     "STRATA_TSUM", "STRATA_PA_V2T", "STRATA_AUX_CPUS", "STRATA_HOST_CORE", "STRATA_POOL_CORES",
     "STRATA_MANIFEST", "STRATA_NUMA_SPLIT", "STRATA_POOL_SUMMARY",
     "STRATA_FUSE_CONVAB", "STRATA_FUSE_HITS", "STRATA_SM75_HEAD_PF",
-    "STRATA_HC_NATIVE", "STRATA_HC_NATIVE_NO_BF16", "STRATA_QFUSE",
+    "STRATA_HC_NATIVE", "STRATA_HC_NATIVE_NO_BF16", "STRATA_HC_Q8", "STRATA_HC_Q8_TC",
+    "STRATA_NATIVE_DENSE_ARENA", "STRATA_Q8_INPLACE", "STRATA_Q8_INPLACE_MIN_OUT",
+    "STRATA_DENSE_I8_TC", "STRATA_DENSE_I8_TC_MIN_T", "STRATA_GU_NT512", "STRATA_DF2_HEAD",
+    "STRATA_QFUSE",
     "STRATA_ADAPT_LAG", "STRATA_ATTN_DAILY", "STRATA_B6_MMVQ_ROWS",
     "STRATA_DEQUANT_SIDE", "STRATA_DF_PLE", "STRATA_EXP_MODE",
     "STRATA_FUSE_DECODE", "STRATA_FUSE_WAIT", "STRATA_GDN_CONVL2",
@@ -129,14 +157,49 @@ for key in [
 ]:
     if key in os.environ:
         env[key] = os.environ[key]
-args = ["--pack", pack, "--native", first, "--ple-gguf", path("PLE_GGUF", first),
-        "--expert-profile", str(SOURCE / "data/expert-profile.bin"), "--expert-cache", "auto",
-        "--prefill", str(profile["prefill"]), "--spec", str(profile["spec"]),
-        "--spec-min-p", str(profile["spec_min_p"]), "--max-context", str(profile["context"]),
-        "--kv", profile["kv"], "--prompt-cache", str(profile["prompt_cache"]),
-        "--prompt-cache-every", str(profile.get("prompt_cache_every", 0)), "--conversation-cache-mib", "0", "--draft", "dflash2",
-        "--draft-model", draft, "--draft-fallback", "none", "--mtp-draft-vocab", str(SOURCE / "data/draft_vocab.bin"),
-        "--draft-conf", str(profile["draft_conf"])]
+args = ["--pack", pack, "--native", first]
+native_dense_gguf = profile.get("native_dense_gguf", geometry == "q4_lite")
+if not isinstance(native_dense_gguf, bool):
+    raise SystemExit("profile native_dense_gguf must be a boolean")
+if native_dense_gguf:
+    args.extend(["--native-dense-gguf", first])
+args.extend([
+    "--ple-gguf", ple_gguf,
+    "--expert-profile", default_profile_bin, "--expert-cache", "auto",
+    "--prefill", str(profile["prefill"]), "--spec", str(profile["spec"]),
+    "--spec-min-p", str(profile["spec_min_p"]), "--max-context", str(profile["context"]),
+    "--kv", profile["kv"], "--prompt-cache", str(profile["prompt_cache"]),
+    "--prompt-cache-every", str(profile.get("prompt_cache_every", 0)), "--conversation-cache-mib", "0",
+])
+drafter = str(profile.get("drafter", "dflash2")).lower()
+if drafter not in ("dflash2", "mtp", "auto", "none"):
+    raise SystemExit(f"profile drafter must be dflash2, mtp, auto or none (got {drafter!r})")
+if drafter == "dflash2":
+    args.extend([
+        "--draft", "dflash2",
+        "--draft-model", draft, "--draft-fallback", "none",
+        "--mtp-draft-vocab", str(SOURCE / "data/draft_vocab.bin"),
+        "--draft-conf", str(profile["draft_conf"]),
+    ])
+    if profile.get("draft_tap"):
+        args.extend(["--draft-tap", str(profile["draft_tap"])])
+elif drafter == "mtp":
+    args.extend([
+        "--mtp", mtp_dir,
+        "--mtp-draft-vocab", str(SOURCE / "data/draft_vocab.bin"),
+    ])
+elif drafter == "auto":
+    args.extend([
+        "--draft", "auto",
+        "--draft-model", draft,
+        "--mtp", mtp_dir,
+        "--mtp-draft-vocab", str(SOURCE / "data/draft_vocab.bin"),
+        "--draft-conf", str(profile["draft_conf"]),
+    ])
+    if profile.get("draft_tap"):
+        args.extend(["--draft-tap", str(profile["draft_tap"])])
+if profile.get("spec_long_ctx"):
+    args.extend(["--spec-long-ctx", str(profile["spec_long_ctx"])])
 trim_weights = profile.get("trim_stage_weights", False)
 if not isinstance(trim_weights, bool):
     raise SystemExit("profile trim_stage_weights must be a boolean")
@@ -203,7 +266,7 @@ if profile.get("persistent_cache"):
                STRATA_PERSISTENT_CACHE_GIB=os.environ.get("PERSISTENT_CACHE_GIB", "64"),
                STRATA_PERSISTENT_CACHE_MIN_TOKENS=os.environ.get("PERSISTENT_CACHE_MIN_TOKENS", "1024"))
 cfg = {"exe": engine, "args": args, "cwd": str(SOURCE), "tokenizer": str(Path(pack) / "tokenizer"),
-       "model_name": os.environ.get("SERVED_NAME", "orcarouter-qwen3.8-flash-next-q4-k-m"),
+       "model_name": os.environ.get("SERVED_NAME", default_served_name),
        "gpu": gpu_list, "gpu_order": "as_given",
        "parallel": 1, "host": os.environ.get("HOST", "127.0.0.1"),
        "port": int(os.environ.get("PORT", "3893")), "fit_max_tokens": False, "env": env,
@@ -255,7 +318,7 @@ if vision_mode not in ("off", "cpu", "gpu"):
     raise SystemExit("VISION_MODE must be off, cpu or gpu")
 if vision_mode != "off":
     vision_bin = path("VISION_BIN", "build/vision-sm75/bin/strata-vision")
-    projector = path("MMPROJ", str(Path(first).parent / "mmproj-Qwen3.8-Flash-Next-Uncensored-F16.gguf"))
+    projector = path("MMPROJ", default_mmproj if default_mmproj is not None else str(Path(first).parent / "mmproj-Qwen3.8-Flash-Next-Uncensored-F16.gguf"))
     # auto: the per-image budget follows the reader's device (CPU encoding cost grows steeply with size)
     cap = os.environ.get("VISION_MAX_TOKENS", "auto").strip().lower() or "auto"
     limit = (4096 if vision_mode == "gpu" else 1024) if cap == "auto" else integer("VISION_MAX_TOKENS", 1024)
@@ -273,7 +336,12 @@ if vision_mode != "off":
         reserve = integer("VISION_VRAM_RESERVE_MIB", 700)
         args.extend(["--vram-reserve-mib", str(reserve)])
 if "--check" in sys.argv:
-    for p in [engine, first, pack, draft, cfg["tokenizer"], *env["LD_LIBRARY_PATH"].split(os.pathsep), str(SOURCE / "serve/server.py")]:
+    req_paths = [engine, first, ple_gguf, pack, cfg["tokenizer"], *env["LD_LIBRARY_PATH"].split(os.pathsep), str(SOURCE / "serve/server.py")]
+    if drafter in ("dflash2", "auto"):
+        req_paths.append(draft)
+    if drafter in ("mtp", "auto"):
+        req_paths.append(mtp_dir)
+    for p in req_paths:
         if not Path(p).exists(): raise SystemExit("Missing runtime input: " + p)
     if vision_mode != "off":
         for p in [vision_bin, projector, libraries]:

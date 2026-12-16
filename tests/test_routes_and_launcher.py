@@ -35,16 +35,26 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                 "qwen3.8fn-sm75-1gpu",
                 "qwen3.8fn-sm75-dp-1gpu",
                 "qwen3.8fn-sm75-dp-tp2",
+                "qwen4-35b-sm75-2gpu-tp2",
+                "qwen4-35b-sm75-1gpu",
+                "qwen4-35b-sm75-dp-1gpu",
             ],
         )
         by_id = {r["id"]: r for r in routes}
         self.assertEqual(by_id["qwen3.8fn-sm75-2gpu-tp2"]["gpus"], 2)
+        self.assertEqual(by_id["qwen3.8fn-sm75-2gpu-tp2"]["geometry"], "flash_next")
         self.assertEqual(by_id["qwen3.8fn-sm75-1gpu"]["gpus"], 1)
         self.assertEqual(by_id["qwen3.8fn-sm75-dp-1gpu"]["gpus"], "2+")
         self.assertEqual(by_id["qwen3.8fn-sm75-dp-1gpu"]["min_gpus"], 2)
         self.assertEqual(by_id["qwen3.8fn-sm75-dp-tp2"]["gpus"], "4+")
         self.assertEqual(by_id["qwen3.8fn-sm75-dp-tp2"]["min_gpus"], 4)
         self.assertEqual(by_id["qwen3.8fn-sm75-dp-tp2"]["gpu_step"], 2)
+        self.assertEqual(by_id["qwen4-35b-sm75-2gpu-tp2"]["gpus"], 2)
+        self.assertEqual(by_id["qwen4-35b-sm75-2gpu-tp2"]["geometry"], "q4_lite")
+        self.assertEqual(by_id["qwen4-35b-sm75-1gpu"]["gpus"], 1)
+        self.assertEqual(by_id["qwen4-35b-sm75-1gpu"]["geometry"], "q4_lite")
+        self.assertEqual(by_id["qwen4-35b-sm75-dp-1gpu"]["gpus"], "2+")
+        self.assertEqual(by_id["qwen4-35b-sm75-dp-1gpu"]["geometry"], "q4_lite")
         self.assertEqual(
             by_id["qwen3.8fn-sm75-1gpu"]["profiles"][0]["name"],
             "q4km-int8kv-256k-dflash2-sm75-1gpu-32k-hcnative-persistent",
@@ -57,6 +67,18 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             by_id["qwen3.8fn-sm75-dp-tp2"]["profiles"][0]["name"],
             "q4km-int8kv-256k-dflash2-sm75-dp-tp2-16k-hcnative-shared",
         )
+        self.assertEqual(
+            by_id["qwen4-35b-sm75-2gpu-tp2"]["profiles"][0]["name"],
+            "q8-int8kv-256k-dflash2-sm75-tp2-16k-persistent",
+        )
+        self.assertEqual(
+            by_id["qwen4-35b-sm75-1gpu"]["profiles"][0]["name"],
+            "q8-int8kv-256k-dflash2-sm75-1gpu-32k-persistent",
+        )
+        self.assertEqual(
+            by_id["qwen4-35b-sm75-dp-1gpu"]["profiles"][0]["name"],
+            "q8-int8kv-256k-dflash2-sm75-dp-1gpu-32k-shared",
+        )
 
     def test_launcher_list_text_and_json(self):
         env = self._clean_env()
@@ -67,6 +89,9 @@ class RouteRegistryAndLauncher(unittest.TestCase):
         self.assertIn("qwen3.8fn-sm75-1gpu", res.stdout)
         self.assertIn("qwen3.8fn-sm75-dp-1gpu", res.stdout)
         self.assertIn("qwen3.8fn-sm75-dp-tp2", res.stdout)
+        self.assertIn("qwen4-35b-sm75-2gpu-tp2", res.stdout)
+        self.assertIn("qwen4-35b-sm75-1gpu", res.stdout)
+        self.assertIn("qwen4-35b-sm75-dp-1gpu", res.stdout)
 
         res_json = subprocess.run(
             ["bash", str(ROOT / "launcher.sh"), "--list", "--json"], env=env, capture_output=True, text=True
@@ -80,6 +105,9 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                 "qwen3.8fn-sm75-1gpu",
                 "qwen3.8fn-sm75-dp-1gpu",
                 "qwen3.8fn-sm75-dp-tp2",
+                "qwen4-35b-sm75-2gpu-tp2",
+                "qwen4-35b-sm75-1gpu",
+                "qwen4-35b-sm75-dp-1gpu",
             ],
         )
 
@@ -579,6 +607,100 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             self.assertEqual(Path(got["cwd"]).resolve(), (fake / "vendor/strata/terminal").resolve())
             self.assertIn(str((fake / "build/sm75").resolve()), got["ld"].split(os.pathsep))
             self.assertEqual(got["gpu"], [0])
+
+    def test_qwen4_q4lite_routes_and_drafter_modes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            env = self._clean_env()
+            env.update(
+                CONFIG_FILE="/dev/null",
+                PYTHON_BIN=sys.executable,
+                RUNTIME_DIR=str(Path(temp) / "rt"),
+                CPU_NUMA_POLICY="off",
+            )
+            # 1. TP2 route selects build/sm75-q4lite/strata, native-dense-gguf, split head, no DF2 native head.
+            r_tp2 = subprocess.run(
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen4-35b-sm75-2gpu-tp2", "--gpu", "2,3", "--print-config"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_tp2.returncode, 0, r_tp2.stderr)
+            c_tp2 = json.loads(r_tp2.stdout)
+            self.assertTrue(c_tp2["exe"].endswith("build/sm75-q4lite/strata"))
+            self.assertIn("--native-dense-gguf", c_tp2["args"])
+            self.assertEqual(c_tp2["args"][c_tp2["args"].index("--tp") + 1], "2")
+            self.assertEqual(c_tp2["args"][c_tp2["args"].index("--prefill") + 1], "16384")
+            self.assertEqual(c_tp2["args"][c_tp2["args"].index("--draft-conf") + 1], "0.35")
+            self.assertTrue(c_tp2["args"][c_tp2["args"].index("--expert-profile") + 1].endswith("qwen4_strp_ranks.bin"))
+            self.assertTrue(c_tp2["args"][c_tp2["args"].index("--ple-gguf") + 1].endswith("00002-of-00002.gguf"))
+            self.assertEqual(c_tp2["env"]["STRATA_Q8_INPLACE"], "1")
+            self.assertEqual(c_tp2["env"]["STRATA_HC_Q8_TC"], "1")
+            self.assertEqual(c_tp2["env"]["STRATA_DENSE_I8_TC_MIN_T"], "2")
+            self.assertEqual(c_tp2["env"]["STRATA_PEER_HEAD_SPLIT"], "1")
+            self.assertNotIn("STRATA_DF2_HEAD", c_tp2["env"])
+            self.assertIn("slot_save_path", c_tp2)
+
+            # 2. 1GPU route enables --kv-grow, 32K prefill, STRATA_DF2_HEAD=native.
+            r_1g = subprocess.run(
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen4-35b-sm75-1gpu", "--gpu", "2", "--print-config"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_1g.returncode, 0, r_1g.stderr)
+            c_1g = json.loads(r_1g.stdout)
+            self.assertTrue(c_1g["exe"].endswith("build/sm75-q4lite/strata"))
+            self.assertIn("--kv-grow", c_1g["args"])
+            self.assertEqual(c_1g["args"][c_1g["args"].index("--prefill") + 1], "32768")
+            self.assertEqual(c_1g["env"]["STRATA_DF2_HEAD"], "native")
+            self.assertEqual(c_1g["env"]["STRATA_PEER_HEAD_SPLIT"], "0")
+            self.assertIn("slot_save_path", c_1g)
+
+            # 3. DP-1GPU route scales automatically to --gpu count with shared arena + mmap PLE + native DF2 head.
+            r_dp = subprocess.run(
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen4-35b-sm75-dp-1gpu", "--gpu", "2,3", "--print-config"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_dp.returncode, 0, r_dp.stderr)
+            c_dp = json.loads(r_dp.stdout)
+            self.assertTrue(c_dp["exe"].endswith("build/sm75-q4lite/strata"))
+            self.assertTrue(c_dp["replica_shared_arena"])
+            self.assertEqual(c_dp["replicas"], [{"gpus": [2]}, {"gpus": [3]}])
+            self.assertEqual(c_dp["args"][c_dp["args"].index("--ple-io") + 1], "mmap")
+            self.assertIn("--kv-grow", c_dp["args"])
+            self.assertEqual(c_dp["env"]["STRATA_DF2_HEAD"], "native")
+
+            # 4. Alternative drafter modes (mtp, auto, none) render cleanly via render_config.py.
+            fake_route = Path(temp) / "drafter-modes"
+            (fake_route / "profiles").mkdir(parents=True)
+            for mode in ("mtp", "auto", "none"):
+                prof = {
+                    "extends": "presets/qwen4-q8-sm75-base.json",
+                    "tp": 2,
+                    "prefill": 16384,
+                    "drafter": mode,
+                }
+                (fake_route / "profiles" / f"{mode}.json").write_text(json.dumps(prof))
+                r_m = subprocess.run(
+                    [sys.executable, str(ROOT / "tools/render_config.py")],
+                    env={**env, "ROUTE_DIR": str(fake_route), "PROFILE": mode, "GPU_DEVICES": "2,3"},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(r_m.returncode, 0, r_m.stderr)
+                c_m = json.loads(r_m.stdout)
+                if mode == "mtp":
+                    self.assertIn("--mtp", c_m["args"])
+                    self.assertNotIn("--draft-model", c_m["args"])
+                elif mode == "auto":
+                    self.assertIn("--mtp", c_m["args"])
+                    self.assertIn("--draft-model", c_m["args"])
+                    self.assertEqual(c_m["args"][c_m["args"].index("--draft") + 1], "auto")
+                else:
+                    self.assertNotIn("--draft", c_m["args"])
+                    self.assertNotIn("--mtp", c_m["args"])
 
     def test_plain_menu_selects_route_profile_and_overrides(self):
         import contextlib, io

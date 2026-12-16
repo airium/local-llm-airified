@@ -1,0 +1,13 @@
+{
+  "extends": "presets/qwen4-q8-sm75-base.json",
+  "tp": 1,
+  "prefill": 32768,
+  "kv_grow": true,
+  "prompt_cache_tail": true,
+  "persistent_cache": true,
+  "environment": {
+    "STRATA_PEER_HEAD_SPLIT": "0",
+    "STRATA_DF2_HEAD": "native",
+    "STRATA_SESSION_ALL_CHECKPOINTS": "1"
+  }
+}

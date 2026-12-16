@@ -61,8 +61,9 @@ def format_route_list(root: Path, routes: list[dict]) -> str:
     status = build_status(root)
     lines = [
         "Airified Strata routes",
-        f"  Engine binary : {'ready (build/sm75/strata)' if status['engine_built'] else 'missing (run: bash build.sh)'}",
-        f"  Vision reader : {'ready (build/vision-sm75/bin/strata-vision)' if status['vision_built'] else 'missing (run: bash build-vision.sh)'}",
+        f"  Engine (flash_next) : {'ready (build/sm75/strata)' if status['engine_built'] else 'missing (run: bash build.sh)'}",
+        f"  Engine (q4_lite)    : {'ready (build/sm75-q4lite/strata)' if status.get('engine_q4lite_built') else 'missing (run: bash build.sh --geometry q4_lite)'}",
+        f"  Vision reader       : {'ready (build/vision-sm75/bin/strata-vision)' if status['vision_built'] else 'missing (run: bash build-vision.sh)'}",
         "",
     ]
     for route in routes:
@@ -110,20 +111,21 @@ def run_plain_menu(root: Path, routes: list[dict]) -> list[str] | None:
         status = build_status(root)
         print("\n=== Airified Strata Launcher ===")
         print(
-            f"Engine: {'ready' if status['engine_built'] else 'MISSING'} | "
+            f"Engine(flash_next): {'ready' if status['engine_built'] else 'MISSING'} | "
+            f"Engine(q4_lite): {'ready' if status.get('engine_q4lite_built') else 'MISSING'} | "
             f"Vision: {'ready' if status['vision_built'] else 'MISSING'}"
         )
         print("\nSelect a route:")
         for idx, route in enumerate(routes, 1):
             print(f"  {idx}) {route['id']}  ({route['gpus']} GPU, {route['concurrency']}) — {route['title']}")
-        print("  b) Build engine (bash build.sh)")
+        print("  b) Build all engines (bash build.sh --geometry all)")
         print("  v) Build vision reader (bash build-vision.sh)")
         print("  q) Quit")
         choice = input("\nRoute> ").strip().lower()
         if choice in ("q", "quit", "exit"):
             return None
         if choice == "b":
-            _run_foreground(["bash", str(root / "build.sh")], root)
+            _run_foreground(["bash", str(root / "build.sh"), "--geometry", "all"], root)
             continue
         if choice == "v":
             _run_foreground(["bash", str(root / "build-vision.sh")], root)
@@ -281,10 +283,12 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
             h, w = stdscr.getmaxyx()
             status = build_status(root)
             _safe_addstr(stdscr, 0, 1, "Airified Strata Launcher", c_title)
-            eng_txt = "engine:ready" if status["engine_built"] else "engine:MISSING"
+            eng_txt = "flash_next:ready" if status["engine_built"] else "flash_next:MISSING"
+            q4l_txt = "q4_lite:ready" if status.get("engine_q4lite_built") else "q4_lite:MISSING"
             vis_txt = "vision:ready" if status["vision_built"] else "vision:MISSING"
             _safe_addstr(stdscr, 1, 1, eng_txt, c_ok if status["engine_built"] else c_warn)
-            _safe_addstr(stdscr, 1, 1 + len(eng_txt) + 3, vis_txt, c_ok if status["vision_built"] else c_warn)
+            _safe_addstr(stdscr, 1, 1 + len(eng_txt) + 3, q4l_txt, c_ok if status.get("engine_q4lite_built") else c_warn)
+            _safe_addstr(stdscr, 1, 1 + len(eng_txt) + len(q4l_txt) + 6, vis_txt, c_ok if status["vision_built"] else c_warn)
             _safe_addstr(stdscr, 2, 0, "-" * max(0, w - 1), curses.A_DIM)
 
             if screen == "routes":
@@ -327,7 +331,7 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
                 elif ch in (curses.KEY_DOWN, ord("j")):
                     route_idx = (route_idx + 1) % len(routes)
                 elif ch in (ord("b"), ord("B")):
-                    _run_external_from_curses(["bash", str(root / "build.sh")], root)
+                    _run_external_from_curses(["bash", str(root / "build.sh"), "--geometry", "all"], root)
                 elif ch in (ord("v"), ord("V")):
                     _run_external_from_curses(["bash", str(root / "build-vision.sh")], root)
                 elif ch in (10, 13, curses.KEY_ENTER, curses.KEY_RIGHT, ord("l")):

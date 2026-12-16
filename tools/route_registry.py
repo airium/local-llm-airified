@@ -98,6 +98,10 @@ def describe_profile(profile_path: Path, root: Path | None = None) -> dict:
         bits.append("trim-weights")
     if data.get("environment", {}).get("STRATA_HC_NATIVE") == "1":
         bits.append("native-HC")
+    elif data.get("environment", {}).get("STRATA_HC_Q8_TC") == "1":
+        bits.append("Q8-TC-HC")
+    if data.get("environment", {}).get("STRATA_DF2_HEAD") == "native":
+        bits.append("native-df2-head")
     if not replicas or replicas == 1:
         bits.append("persistent" if data.get("persistent_cache") else "ephemeral")
     return {
@@ -157,6 +161,7 @@ def load_route(route_dir: Path, root: Path | None = None) -> dict:
     custom_manifest = route_dir / "upstream.json"
     return {
         **meta,
+        "geometry": str(meta.get("geometry") or "flash_next"),
         "min_gpus": min_gpus,
         "gpu_step": gpu_step,
         "order": int(meta.get("order", 100)),
@@ -203,13 +208,18 @@ def effective_route_defaults(root: Path, route: dict) -> dict[str, str]:
     """Compute effective display defaults from this route's optional config.env."""
     _ = root
     route_env = read_env_file(Path(route["dir"]) / "config.env")
+    default_served = (
+        "qwen4-35b-a3b-q8-0"
+        if route.get("geometry") == "q4_lite"
+        else "orcarouter-qwen3.8-flash-next-q4-k-m"
+    )
     return {
         "PROFILE": route_env.get("PROFILE") or route["default_profile"],
         "GPU_DEVICES": route_env.get("GPU_DEVICES") or route["default_gpu_devices"],
         "HOST": route_env.get("HOST") or "127.0.0.1",
         "PORT": route_env.get("PORT") or "3893",
         "VISION_MODE": route_env.get("VISION_MODE") or "off",
-        "SERVED_NAME": route_env.get("SERVED_NAME") or "orcarouter-qwen3.8-flash-next-q4-k-m",
+        "SERVED_NAME": route_env.get("SERVED_NAME") or default_served,
     }
 
 
@@ -217,5 +227,6 @@ def build_status(root: Path) -> dict[str, bool]:
     """Check whether shared engine and vision binaries exist."""
     return {
         "engine_built": (root / "build/sm75/strata").is_file(),
+        "engine_q4lite_built": (root / "build/sm75-q4lite/strata").is_file(),
         "vision_built": (root / "build/vision-sm75/bin/strata-vision").is_file(),
     }

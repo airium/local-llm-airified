@@ -55,7 +55,7 @@ else
     PROFILE GPU_DEVICES HOST PORT SERVED_NAME
     VISION_MODE VISION_CUDA_DEVICE VISION_MAX_TOKENS VISION_THREADS VISION_BIN VISION_LIBRARY_PATH
     RUNTIME_DIR CPU_NUMA_POLICY
-    MODEL_ROOT TARGET_MODEL PLE_GGUF MMPROJ PACK_DIR DRAFT_PACK
+    MODEL_ROOT TARGET_MODEL PLE_GGUF MMPROJ PACK_DIR DRAFT_PACK MTP_DIR
     PERSISTENT_CACHE_DIR PERSISTENT_CACHE_GIB PERSISTENT_CACHE_MIN_TOKENS
     PYTHON_BIN CUDA_TOOLKIT SERVER_BIN ENGINE_LIBRARY_PATH STRATA_SOURCE_DIR UPSTREAM_MANIFEST
     STRATA_HOST_CORE STRATA_POOL_CORES REPLICA_HOST_CORES
@@ -133,9 +133,12 @@ mkdir -p "$RUNTIME_DIR"
 resolved="${RUNTIME_DIR}/resolved.json"
 "$PYTHON_BIN" "${ROOT}/tools/render_config.py" --check > "${resolved}.tmp"
 mv -- "${resolved}.tmp" "$resolved"
-_engine_lib_path=${ENGINE_LIBRARY_PATH:-"${ROOT}/build/sm75"}
+_engine_lib_path=${ENGINE_LIBRARY_PATH:-}
+if [[ -z "$_engine_lib_path" ]]; then
+  _engine_lib_path=$("$PYTHON_BIN" -c 'import json, os, sys; cfg = json.load(open(sys.argv[1])); print(cfg.get("env", {}).get("LD_LIBRARY_PATH") or os.path.dirname(cfg["exe"]))' "$resolved")
+fi
 case "$_engine_lib_path" in
-  /*) ;;
+  /*|*:* ) ;;
   *) _engine_lib_path="${ROOT}/${_engine_lib_path}" ;;
 esac
 export LD_LIBRARY_PATH="${_engine_lib_path}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"

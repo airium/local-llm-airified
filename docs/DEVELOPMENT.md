@@ -23,12 +23,13 @@ engine experiments without disturbing a deployment. Deployment itself is in the 
 - Local engine changes are shared patch files in `patches/`, applied in the order `upstream.json`
   lists, on top of its exact `revision`. [patches/README.md](../patches/README.md) describes each one.
 - `build.sh` verifies the revision and applies only the declared series. Conflicting or undeclared
-  edits are preserved and reported, never reset. `build/sm75/BUILD.json` records source, patch and
-  payload hashes.
+  edits are preserved and reported, never reset. Pass `--geometry flash_next` (default,
+  `build/sm75`), `--geometry q4_lite` (`build/sm75-q4lite`), or `--geometry all` to build both.
+  Each build directory records source, patch, and payload hashes in `BUILD.json`.
 - Deployment recipes live one level deep under `routes/<route-id>/`, managed by
   root `launcher.sh` (`tools/launcher.py` + `tools/route_registry.py`). Shared SM75 profile
-  defaults live in `presets/` (for example `presets/q4km-sm75-base.json`) and are inherited via
-  `"extends"`.
+  defaults live in `presets/` (for example `presets/q4km-sm75-base.json` and
+  `presets/qwen4-q8-sm75-base.json`) and are inherited via `"extends"`.
 - Upstream's own agent instructions remain in `vendor/strata/AGENTS.md`.
 
 ## Adding or modifying a route
@@ -101,8 +102,8 @@ CONFIG_FILE=/path/to/experiment.env bash routes/qwen3.8fn-sm75-2gpu-tp2/serve.sh
 ```
 
 Explicit `CONFIG_FILE` loads only that file (ignoring `routes/<route>/config.env`). The source
-override selects both the build inputs and the Python server, not just the native binary. The engine
-build selects the `flash_next` model geometry.
+override selects both the build inputs and the Python server, not just the native binary. Pass
+`--geometry flash_next` or `--geometry q4_lite` to `build.sh` to match the target model geometry.
 
 ## Tests
 

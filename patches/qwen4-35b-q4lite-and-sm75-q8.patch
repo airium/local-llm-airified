@@ -1,0 +1,1280 @@
+diff --git a/engine/cmake/backends/cpu.cmake b/engine/cmake/backends/cpu.cmake
+index b49ac45..d3c5f54 100644
+--- a/engine/cmake/backends/cpu.cmake
++++ b/engine/cmake/backends/cpu.cmake
+@@ -243,6 +243,10 @@ if(STRATA_BUILD_TESTS OR STRATA_BUILD_CONVERSATION_TESTS)
+   add_executable(batch_groups_test src/program/batch_groups_test.cpp)
+   target_include_directories(batch_groups_test PRIVATE include)
+   add_test(NAME batch_groups_test COMMAND batch_groups_test)
++  # STRATA_NATIVE_DENSE_ARENA: opt-in single contiguous NativeDense slab (header-only, CPU)
++  add_executable(dense_arena_test src/core/dense_arena_test.cpp)
++  target_include_directories(dense_arena_test PRIVATE include)
++  add_test(NAME dense_arena_test COMMAND dense_arena_test)
+   # the draft counters of a --batch slot in its BDONE line (#5890; header-only, CPU)
+   add_executable(bdone_drafts_test src/program/bdone_drafts_test.cpp)
+   target_include_directories(bdone_drafts_test PRIVATE include)
+@@ -671,3 +675,4 @@ if(STRATA_BUILD_TESTS)
+   add_test(NAME aux_cpus_test COMMAND aux_cpus_test)
+ endif()
+ endmacro()
++
+diff --git a/engine/include/strata/core/auto_cache.hpp b/engine/include/strata/core/auto_cache.hpp
+index 9b7249e..a19c93e 100644
+--- a/engine/include/strata/core/auto_cache.hpp
++++ b/engine/include/strata/core/auto_cache.hpp
+@@ -44,4 +44,15 @@ inline AutoCacheSlots auto_cache_slots(int64_t free_b, int64_t reserve_b, int64_
+     return r;
+ }
+ 
++/// Upper bound on automatic expert-cache slots (`--expert-cache auto`): capped by the loaded profile when
++/// present, and never above the model's total `(layer, expert)` count (`n_layers * n_expert`). Without the
++/// model cap, a profile-less pack on a card where all experts fit (e.g. NVFP4) allocates phantom slots that
++/// can never be filled, wasting VRAM and starving downstream prefill buffers and MXFP8 dense weight slabs.
++inline int64_t cap_auto_cache_slots(int64_t slots, int64_t profile_slots, int64_t model_experts) {
++    if (slots <= 0) return 0;
++    if (profile_slots > 0 && slots > profile_slots) slots = profile_slots;
++    if (model_experts > 0 && slots > model_experts) slots = model_experts;
++    return slots;
++}
++
+ }  // namespace strata::core
+diff --git a/home/airium/src/LOCAL-LLM/strata-worktrees/q4lite-20261216/engine/include/strata/core/dense_arena.hpp b/engine/include/strata/core/dense_arena.hpp
+new file mode 100644
+index 0000000..681fe5e
+--- /dev/null
++++ b/engine/include/strata/core/dense_arena.hpp
+@@ -0,0 +1,62 @@
++#pragma once
++#include <cstdint>
++
++namespace strata::core {
++
++/// Alignment for sub-allocations inside a NativeDense contiguous slab (CUDA 256 B alignment for
++/// vectorized loads, Tensor Core / cp.async, and packed Q8_0 matrices).
++constexpr uint64_t kDenseArenaAlign = 256;
++
++/// Opt-in gate for STRATA_NATIVE_DENSE_ARENA: unset, empty, or "0" keeps legacy per-matrix cudaMalloc.
++inline bool dense_arena_enabled(const char* env) {
++    return env != nullptr && env[0] != '\0' && !(env[0] == '0' && env[1] == '\0');
++}
++
++/// Round `bytes` up to a multiple of `align` (power of two). Returns 0 on overflow.
++inline uint64_t dense_arena_align_up(uint64_t bytes, uint64_t align = kDenseArenaAlign) {
++    if (bytes == 0 || align <= 1) return bytes;
++    const uint64_t mask = align - 1;
++    if (bytes > UINT64_MAX - mask) return 0;
++    return (bytes + mask) & ~mask;
++}
++
++/// Device footprint of a single contiguous slab under a `granule`-byte driver allocation unit.
++inline uint64_t dense_arena_granule_bytes(uint64_t bytes, uint64_t granule = 2ull << 20) {
++    if (bytes == 0 || granule <= 1) return bytes;
++    if (bytes > UINT64_MAX - (granule - 1)) return 0;
++    return ((bytes + granule - 1) / granule) * granule;
++}
++
++/// Pure-math planner and linear carver for one contiguous NativeDense device buffer.
++/// Eliminates per-matrix 2 MiB CUDA driver slab fragmentation across hundreds of dense projections.
++struct DenseArena {
++    uint8_t* base = nullptr;
++    uint64_t cap = 0;
++    uint64_t used = 0;
++    uint64_t count = 0;
++
++    bool plan_add(uint64_t bytes) {
++        if (bytes == 0) return true;
++        const uint64_t a = dense_arena_align_up(bytes);
++        if (a == 0 || cap > UINT64_MAX - a) return false;
++        cap += a;
++        ++count;
++        return true;
++    }
++
++    void bind(void* ptr) {
++        base = static_cast<uint8_t*>(ptr);
++        used = 0;
++    }
++
++    void* carve(uint64_t bytes) {
++        if (base == nullptr || bytes == 0) return nullptr;
++        const uint64_t a = dense_arena_align_up(bytes);
++        if (a == 0 || a > cap - used) return nullptr;
++        void* p = base + used;
++        used += a;
++        return p;
++    }
++};
++
++}  // namespace strata::core
+diff --git a/engine/include/strata/core/dflash2.hpp b/engine/include/strata/core/dflash2.hpp
+index c4a105e..b545054 100644
+--- a/engine/include/strata/core/dflash2.hpp
++++ b/engine/include/strata/core/dflash2.hpp
+@@ -170,6 +170,8 @@ public:
+     int n_kv_heads() const { return NKV_; }
+     int mask_token() const { return mask_token_; }   ///< the token whose embedding fills the block's 7 mask rows (the split engine stages the block's embeddings itself)
+     const std::vector<int>& tap_layers() const { return taps_; }
++    const std::string& pack_tap() const { return pack_tap_; }
++    const std::string& pack_source() const { return pack_source_; }
+     cudaStream_t stream() const { return cs_; }
+     /// Diagnostics (STRATA_DF2_DUMP): the final normalized block rows of the last draft(), host copy.
+     bool debug_rows(std::vector<float>& rows, std::string& err);
+@@ -214,6 +216,7 @@ private:
+     int N_ = 2560, L_ = 5, NH_ = 32, NKV_ = 8, HD_ = 128, I_ = 7680, window_ = 2048, group_ = 16, rank_ = 256, mask_token_ = 0;
+     float theta_ = 10000.0f, eps_ = 1e-6f;
+     std::vector<int> taps_;
++    std::string pack_tap_, pack_source_;
+     int64_t vocab_ = 0;
+ 
+     // target pieces
+diff --git a/engine/include/strata/core/mtp.hpp b/engine/include/strata/core/mtp.hpp
+index 71e05cd..be96787 100644
+--- a/engine/include/strata/core/mtp.hpp
++++ b/engine/include/strata/core/mtp.hpp
+@@ -110,6 +110,8 @@ public:
+ 
+     /// The draft layer's K/V state (read-only: --serve's STRATA_STATE_HASH check hashes it)
+     const QsaState& kv_state() const { return st_; }
++    /// The full (unsharded) model geometry the draft layer runs with (under --tp, the main engine's g is sharded).
++    const ModelGeometry& geometry() const { return *g_; }
+     /// KV streaming: refill the ring of the drafter's window from its host copy for a sequence that continues at
+     /// `upto` (a conversation-cache resume). No-op unless the drafter's K/V is a ring.
+     void kv_restore(int64_t upto);
+diff --git a/engine/include/strata/core/native_dense.hpp b/engine/include/strata/core/native_dense.hpp
+index a7c9e4c..baeae8d 100644
+--- a/engine/include/strata/core/native_dense.hpp
++++ b/engine/include/strata/core/native_dense.hpp
+@@ -73,13 +73,14 @@ public:
+     uint64_t weight_bytes() const { return bytes_; }
+     /// What the device lost to `load`: each matrix rounded up to the granule `cudaMalloc` backs it with.
+     uint64_t allocated_bytes() const { return allocated_; }
+-    size_t tensor_count() const { return weights_.size() - packed_keys_.size(); }
++    size_t tensor_count() const { return tensor_count_; }
+ 
+ private:
+     std::vector<void*> weights_;
+     std::vector<const void*> packed_keys_;   // GGUF-layout pointers registered with STRATA_Q8_PACKED=1
+     void* scratch_ = nullptr;
+     uint64_t bytes_ = 0;
++    size_t tensor_count_ = 0;
+     uint64_t allocated_ = 0;
+     std::vector<uint64_t> layer_bytes_;   ///< uploaded bytes per layer
+ };
+diff --git a/engine/include/strata/core/tap_plan.hpp b/engine/include/strata/core/tap_plan.hpp
+index 02fd5c3..1388c8d 100644
+--- a/engine/include/strata/core/tap_plan.hpp
++++ b/engine/include/strata/core/tap_plan.hpp
+@@ -34,6 +34,24 @@ inline bool parse_style(const char* text, Style* out) {
+ 
+ inline const char* style_name(Style s) { return s == Style::BlockInput ? "block-input" : "output"; }
+ 
++/// Default tap style when the caller did not pass `--draft-tap` explicitly:
++///   1. an explicit `cfg tap <style>` in the pack index always wins;
++///   2. otherwise a Qwen4 DFlash2 pack (`cfg source` naming Qwen4/RadixArk, or the Qwen4-35B-A3B trunk geometry
++///      n_embd=2048, n_layers=40) defaults to `block-input` (matching terminal/strata_control/drafting.py QWEN4_TAP);
++///   3. every other pack (including pinned incoai/Flash-Next packs, n_embd=2560, n_layers=48) keeps `output`.
++inline Style resolve_default(const std::string& pack_tap, const std::string& pack_source, int n_embd, int n_layers) {
++    if (!pack_tap.empty()) {
++        Style s = Style::Output;
++        if (parse_style(pack_tap.c_str(), &s)) return s;
++    }
++    std::string lower = pack_source;
++    for (char& ch : lower) if (ch >= 'A' && ch <= 'Z') ch = (char) (ch - 'A' + 'a');
++    if (lower.find("qwen4") != std::string::npos || lower.find("radixark") != std::string::npos)
++        return Style::BlockInput;
++    if (n_embd == 2048 && n_layers == 40) return Style::BlockInput;
++    return Style::Output;
++}
++
+ /// The tensor a target layer id names: the completed output of `requested`, or the block input of the layer after it.
+ inline int layer_of(int requested, Style s) { return s == Style::BlockInput ? requested + 1 : requested; }
+ 
+diff --git a/engine/include/strata/core/verify.hpp b/engine/include/strata/core/verify.hpp
+index 3822743..f091a35 100644
+--- a/engine/include/strata/core/verify.hpp
++++ b/engine/include/strata/core/verify.hpp
+@@ -525,7 +525,7 @@ public:
+     void set_no_pcie_share(bool on) { no_pcie_share_ = on; }
+     bool device_hits_active() const {
+         if (tp_world_ > 1) {
+-            return tp_rank_ == 0 && !always_publish_ && remote_opt_ == nullptr && adapt_gate_ == nullptr && m_bal_ == nullptr;
++            return tp_rank_ == 0 && !ar_on() && !always_publish_ && remote_opt_ == nullptr && adapt_gate_ == nullptr && m_bal_ == nullptr;
+         }
+         return device_hits_ && no_pcie_share_ && !ar_on() && !always_publish_ && remote_opt_ == nullptr &&
+                adapt_gate_ == nullptr && m_bal_ == nullptr;
+@@ -695,7 +695,8 @@ private:
+     /// every window then runs the doorbell graph (exec_nr_ / the batch key's top bit), the same as a stage that never
+     /// was all-resident.  refresh_ar() looks at the host table before each window.
+     bool ar_off_ = false;
+-    bool ar_on() const { return all_resident_ && !ar_off_ && tp_world_ <= 1; }
++    bool ar_on() const { return all_resident_ && !ar_off_ && (tp_world_ <= 1 || tp_rank_ == 0); }
++    bool tp_ar_on() const { return ar_on() && tp_world_ > 1; }
+     void refresh_ar();
+     const strata::kernels::TpComm* tp_comm_ = nullptr;
+     int tp_rank_ = 0;
+diff --git a/engine/src/core/auto_cache_test.cpp b/engine/src/core/auto_cache_test.cpp
+index c9ee295..5b432c4 100644
+--- a/engine/src/core/auto_cache_test.cpp
++++ b/engine/src/core/auto_cache_test.cpp
+@@ -38,6 +38,13 @@ int main() {
+     const int64_t edge_free = reserve_b + (kLateAllocMib * MiB) + min_slots * blob;
+     check(auto_cache_slots(edge_free, reserve_b, blob, min_slots).late_priced, "exactly min_slots after the late allocation: priced");
+     check(!auto_cache_slots(edge_free - 1, reserve_b, blob, min_slots).late_priced, "one byte less: the old sizing");
++    // cap_auto_cache_slots: never allocate phantom slots past n_layers * n_expert when no profile is loaded
++    check(cap_auto_cache_slots(14357, 0, 10240) == 10240, "profile-less full-VRAM pack caps at model experts (10240)");
++    check(cap_auto_cache_slots(6000, 0, 10240) == 6000, "profile-less partial-VRAM fit stays unchanged");
++    check(cap_auto_cache_slots(14357, 4096, 10240) == 4096, "loaded profile smaller than model still wins");
++    check(cap_auto_cache_slots(14357, 10240, 10240) == 10240, "loaded full profile equals model cap");
++    check(cap_auto_cache_slots(14357, 0, 0) == 14357, "unknown/zero model expert count leaves slots uncapped");
++    check(cap_auto_cache_slots(0, 0, 10240) == 0 && cap_auto_cache_slots(-5, 0, 10240) == 0, "non-positive slots clamp to 0");
+     std::printf("auto_cache_test: %d checks passed\n", checks);
+     return 0;
+ }
+diff --git a/home/airium/src/LOCAL-LLM/strata-worktrees/q4lite-20261216/engine/src/core/dense_arena_test.cpp b/engine/src/core/dense_arena_test.cpp
+new file mode 100644
+index 0000000..716f656
+--- /dev/null
++++ b/engine/src/core/dense_arena_test.cpp
+@@ -0,0 +1,62 @@
++#include "strata/core/dense_arena.hpp"
++#include <cstdio>
++#include <cstdlib>
++
++using namespace strata::core;
++
++static int fails = 0;
++static void check(bool ok, const char* what) {
++    std::printf("  %-64s %s\n", what, ok ? "ok" : "FAIL");
++    if (!ok) ++fails;
++}
++
++int main() {
++    std::printf("dense_arena_test\n");
++    check(!dense_arena_enabled(nullptr), "unset env keeps per-matrix cudaMalloc");
++    check(!dense_arena_enabled(""), "empty env keeps per-matrix cudaMalloc");
++    check(!dense_arena_enabled("0"), "0 env keeps per-matrix cudaMalloc");
++    check(dense_arena_enabled("1"), "1 env enables contiguous NativeDense arena");
++
++    check(dense_arena_align_up(0) == 0, "align_up(0) == 0");
++    check(dense_arena_align_up(1) == 256, "align_up(1) == 256");
++    check(dense_arena_align_up(256) == 256, "align_up(256) == 256");
++    check(dense_arena_align_up(257) == 512, "align_up(257) == 512");
++    check(dense_arena_align_up(UINT64_MAX) == 0, "align_up overflow returns 0");
++
++    // 497 projections averaging ~3.6 MiB: 1 single 2 MiB granule rounding vs hundreds of per-matrix granules
++    DenseArena a;
++    uint64_t per_matrix_granules = 0;
++    const uint64_t g2m = 2ull << 20;
++    for (int i = 0; i < 400; ++i) {
++        const uint64_t sz = 4456448;  // ~4.25 MiB (rounds to 6 MiB individually -> 1.75 MiB waste each)
++        if (i == 0) check(a.plan_add(sz), "plan_add first 4.25 MiB projection");
++        else a.plan_add(sz);
++        per_matrix_granules += ((sz + g2m - 1) / g2m) * g2m;
++    }
++    const uint64_t single_slab = dense_arena_granule_bytes(a.cap);
++    check(a.count == 400, "plan tracked all 400 matrices");
++    check(per_matrix_granules - single_slab > (600ull << 20), "single slab eliminates >600 MiB of 2 MiB granule slack");
++
++    // Carving produces non-overlapping 256-byte aligned pointers within capacity
++    DenseArena c;
++    check(c.plan_add(100) && c.plan_add(512) && c.plan_add(300), "plan 3 small tensors");
++    check(c.cap == 256 + 512 + 512, "exact aligned capacity 1280 B");
++    alignas(256) uint8_t buf[2048] = {};
++    c.bind(buf);
++    void* p0 = c.carve(100);
++    void* p1 = c.carve(512);
++    void* p2 = c.carve(300);
++    void* p3 = c.carve(1);
++    check(p0 == buf, "first slice starts at base");
++    check(p1 == buf + 256, "second slice is 256 B aligned");
++    check(p2 == buf + 768, "third slice is 256 B aligned");
++    check(p3 == nullptr, "carve past capacity returns nullptr");
++    check(c.used == c.cap, "exact capacity consumed");
++
++    if (fails) {
++        std::printf("dense_arena_test: %d FAILED\n", fails);
++        return 1;
++    }
++    std::printf("dense_arena_test: all passed\n");
++    return 0;
++}
+diff --git a/engine/src/core/dflash2.cpp b/engine/src/core/dflash2.cpp
+index 25bb83b..b3d0c3b 100644
+--- a/engine/src/core/dflash2.cpp
++++ b/engine/src/core/dflash2.cpp
+@@ -230,6 +230,8 @@ bool Dflash2Drafter::load(const std::string& path, int device, std::string& err)
+             else if (key == "rank") rank_ = std::atoi(c);
+             else if (key == "mask_token") mask_token_ = std::atoi(c);
+             else if (key == "vocab") vocab_ = std::atoll(c);
++            else if (key == "tap") pack_tap_ = c;
++            else if (key == "source") pack_source_ = c;
+             else if (key == "taps") {
+                 taps_.clear();
+                 for (const char* q = c; *q;) { taps_.push_back(std::atoi(q)); while (*q && *q != ',') ++q; if (*q == ',') ++q; }
+@@ -480,8 +482,8 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
+     };
+     std::vector<int32_t> vocab;
+     // STRATA_DF2_HEAD=native: the drafter runs its head on the target's own resident head (every vocabulary row, no 213 MiB pruned copy, no vocabulary file read)
+-    // (a head on another card, a layer split's last stage, is not read in place: the pruned copy is gathered there and copied over, as before)
+-    const bool head_native = Dflash2Drafter::head_native() && (head_device < 0 || head_device == device_);
++    // (a head on another card, or peer-split across TP ranks, is not read in place: the pruned copy is gathered and copied over, as before)
++    const bool head_native = Dflash2Drafter::head_native() && (head_device < 0 || head_device == device_) && !head->is_split();
+     if (!vocab_file.empty() && !head_native) {
+         if (std::FILE* vf = std::fopen(vocab_file.c_str(), "rb")) {
+             std::fseek(vf, 0, SEEK_END);
+diff --git a/engine/src/core/native_dense.cpp b/engine/src/core/native_dense.cpp
+index c8bf9d6..38e01a0 100644
+--- a/engine/src/core/native_dense.cpp
++++ b/engine/src/core/native_dense.cpp
+@@ -1,4 +1,5 @@
+ #include "strata/core/native_dense.hpp"
++#include "strata/core/dense_arena.hpp"
+ #include "strata/core/tp_slice.hpp"
+ #include "strata/core/gfx11_extra.hpp"
+ #include "strata/core/run_manifest.hpp"
+@@ -208,13 +209,23 @@ bool bf16_as_q8_0(const strata::TensorInfo& tensor, const WeightRef& ref) {
+            ref.ne0 > 0 && ref.ne0 <= INT_MAX && ref.ne1 > 0 && ref.ne1 <= INT_MAX && ref.ne0 % 32 == 0 &&
+            tensor.shape[0] == (uint64_t) ref.ne0 && tensor.shape[1] == (uint64_t) ref.ne1;
+ }
++// The arena needs a second slice only when decode keeps a separate packed copy.
++bool arena_packed_copy(const strata::TensorInfo& tensor, int n_in, int n_out) {
++    return tensor.type == 8 && tensor.name != "blk.1.ple_key.weight" &&
++           strata::kernels::native_q8_0_packed_enabled() &&
++           !(strata::kernels::native_q8_0_inplace_enabled() &&
++             strata::kernels::native_q8_0_inplace_eligible(n_in, n_out)) &&
++           strata::kernels::native_q8_0_packed_eligible(n_in, n_out);
++}
+ struct DeviceFree { void operator()(void* p) const { if (p) cudaFree(p); } };
+ using DevicePtr = std::unique_ptr<void, DeviceFree>;
+ struct Pending {
+     WeightRef* ref;
+     int type;
+     uint64_t bytes;
++    void* data_ptr;
+     DevicePtr data;
++    void* packed_ptr;
+     DevicePtr packed;   // STRATA_Q8_PACKED=1 copy, or null
+     bool inplace_packed = false;
+     int64_t new_ne0 = 0;
+@@ -287,14 +298,18 @@ bool NativeDense::served_names(const std::vector<std::string>& shards, bool incl
+ 
+ void NativeDense::set_layer_range(int lb, int le) { g_layer_lb = lb; g_layer_le = le; }
+ // The byte walk `load` does for the layers [lb, le), without the allocations: the same filters in the same order,
+-// reading the GGUF headers and the canonical table only, so it needs no device.  A later stage's projections are not
+-// on the card when the split search prices that stage, and `load` runs one cudaMalloc per matrix (#1238).  The two
+-// have to stay in step.  A repeated name is skipped rather than refused (`load` refuses it).
++// reading the GGUF headers and the canonical table without loading weights. A later stage's projections are not
++// on the card when the split search prices that stage. Match the arena plan when enabled, otherwise keep the
++// per-matrix price (#1238). A repeated name is skipped rather than refused (`load` refuses it).
+ bool NativeDense::weight_bytes_for(const std::vector<std::string>& shards, WeightTable& table, bool include_ple_key,
+                                    int64_t lb, int64_t le, uint64_t& out, std::string& err) {
+     out = 0;
+     try {
+         std::set<std::string> seen, hc_seen;
++        const bool arena_on = dense_arena_enabled(std::getenv("STRATA_NATIVE_DENSE_ARENA"));
++        auto price_matrix = [&](uint64_t sz) -> uint64_t {
++            return arena_on ? dense_arena_align_up(sz) : alloc_bytes(sz);
++        };
+         uint64_t total = 0;
+         auto in_stage = [&](const std::string& name) {   // a blk.<l>. tensor of layers [lb, le); the rest belongs to every stage
+             if (name.rfind("blk.", 0) != 0) return true;
+@@ -313,7 +328,7 @@ bool NativeDense::weight_bytes_for(const std::vector<std::string>& shards, Weigh
+                         const auto found = table.table_.find(tensor.name);
+                         if (found != table.table_.end() && found->second.ne0 % 32 == 0 &&
+                             tensor.shape[0] == (uint64_t) found->second.ne0 && tensor.shape[1] == (uint64_t) found->second.ne1)
+-                            total += alloc_bytes((uint64_t) found->second.ne0 / 32 * 34 * (uint64_t) found->second.ne1);
++                            total += price_matrix((uint64_t) found->second.ne0 / 32 * 34 * (uint64_t) found->second.ne1);
+                     }
+                 }
+                 if (!eligible(tensor, include_ple_key)) continue;
+@@ -329,7 +344,7 @@ bool NativeDense::weight_bytes_for(const std::vector<std::string>& shards, Weigh
+                 }
+                 const auto& ref = found->second;
+                 if (bf16_as_q8_0(tensor, ref)) {   // #4741
+-                    total += alloc_bytes((uint64_t) ref.ne0 / 32 * 34 * (uint64_t) ref.ne1);
++                    total += price_matrix((uint64_t) ref.ne0 / 32 * 34 * (uint64_t) ref.ne1);
+                     continue;
+                 }
+                 if (!strata::kernels::native_mmvq_supported(tensor.type)) continue;
+@@ -340,7 +355,10 @@ bool NativeDense::weight_bytes_for(const std::vector<std::string>& shards, Weigh
+                     err = "native dense: incompatible matrix " + tensor.name;
+                     return false;
+                 }
+-                total += alloc_bytes(strata::kernels::native_mmvq_weight_bytes(tensor.type, (int) ref.ne0, (int) ref.ne1));
++                const auto bytes = strata::kernels::native_mmvq_weight_bytes(tensor.type, (int) ref.ne0, (int) ref.ne1);
++                total += price_matrix(bytes);
++                if (arena_on && arena_packed_copy(tensor, (int) ref.ne0, (int) ref.ne1))
++                    total += price_matrix(bytes);
+             }
+         }
+         if (hc_q8_env())   // a bf16 pack: `load` quantizes the layers' down / up projections that the GGUF does not carry as Q8_0
+@@ -348,9 +366,9 @@ bool NativeDense::weight_bytes_for(const std::vector<std::string>& shards, Weigh
+                 if (name.rfind("blk.", 0) != 0 || !in_stage(name) || !hc_q8_name(name) || hc_seen.count(name) ||
+                     !(name.ends_with("_down.weight") || name.ends_with("_up.weight")))
+                     continue;
+-                if (ref.ne0 % 32 == 0 && ref.elements == ref.ne0 * ref.ne1) total += alloc_bytes((uint64_t) ref.elements / 32 * 34);
++                if (ref.ne0 % 32 == 0 && ref.elements == ref.ne0 * ref.ne1) total += price_matrix((uint64_t) ref.elements / 32 * 34);
+             }
+-        out = total;
++        out = arena_on ? dense_arena_granule_bytes(total) : total;
+         return true;
+     } catch (const std::exception& error) {
+         err = std::string("native dense: ") + error.what();
+@@ -391,6 +409,7 @@ void NativeDense::release() {
+     packed_keys_.clear();
+     layer_bytes_.clear();
+     bytes_ = 0;
++    tensor_count_ = 0;
+ }
+ 
+ uint64_t NativeDense::bytes_in(int64_t lo, int64_t hi) const {
+@@ -417,10 +436,135 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+         std::set<std::string> seen;
+         int max_in = 0;
+         uint64_t total = 0, hc_q8_bytes = 0, allocated = 0, hc_q8_skipped_bytes = 0, hc_q8_skipped = 0, hc_nq_bytes = 0, hc_nq_count = 0;
++        size_t hc_q8_count = 0;
+         std::vector<uint64_t> per_layer;
+         uint64_t split_count = 0, split_tensors = 0;
+         std::set<uint64_t> split_numbers;
+         bool have_architecture = false;
++        const bool hc_native = [] { const char* v = std::getenv("STRATA_HC_NATIVE"); return v != nullptr && v[0] == '1'; }();
++        const bool arena_on = dense_arena_enabled(std::getenv("STRATA_NATIVE_DENSE_ARENA"));
++        DenseArena arena;
++        DevicePtr arena_own;
++        if (arena_on) {
++            std::set<std::string> p_seen, p_hc_seen, p_nq_seen;
++            for (const auto& path : shards) {
++                strata::GgufFile gguf(path);
++                for (const auto& tensor : gguf.tensors()) {
++                    if (eligible(tensor, include_ple_key) && !outside(tensor.name) &&
++                        (in_range(tensor.name) || tensor.name.find("ple") != std::string::npos) &&
++                        p_seen.insert(tensor.name).second) {
++                        auto found = table.table_.find(tensor.name);
++                        if (found != table.table_.end()) {
++                            const auto& ref = found->second;
++                            if (bf16_as_q8_0(tensor, ref)) {
++                                TpSliceSpec tp_spec;
++                                std::string tp_err;
++                                const bool do_slice = tp != nullptr && tp->active() &&
++                                                      tp_slice_spec(tensor.name, ref.ne0, ref.ne1, *tp, tp_spec, tp_err);
++                                if (!tp_err.empty()) { err = tp_err; return false; }
++                                const int64_t out_ne0 = do_slice ? tp_spec.out_ne0 : ref.ne0;
++                                const int64_t out_ne1 = do_slice ? tp_spec.out_ne1 : ref.ne1;
++                                const uint64_t q8b = (uint64_t) out_ne0 / 32 * 34 * (uint64_t) out_ne1;
++                                if (!arena.plan_add(q8b)) { err = "native dense arena overflow"; return false; }
++                            } else if (strata::kernels::native_mmvq_supported(tensor.type) &&
++                                       !(tensor.name == "blk.1.ple_key.weight" && !ref.quantized()) &&
++                                       ref.quantized() && tensor.shape.size() == 2 &&
++                                       ref.ne0 > 0 && ref.ne0 <= INT_MAX && ref.ne1 > 0 && ref.ne1 <= INT_MAX &&
++                                       tensor.shape[0] == (uint64_t) ref.ne0 && tensor.shape[1] == (uint64_t) ref.ne1) {
++                                TpSliceSpec tp_spec;
++                                std::string tp_err;
++                                const bool do_slice = tp != nullptr && tp->active() &&
++                                                      tp_slice_spec(tensor.name, ref.ne0, ref.ne1, *tp, tp_spec, tp_err);
++                                if (!tp_err.empty()) { err = tp_err; return false; }
++                                const int64_t out_ne0 = do_slice ? tp_spec.out_ne0 : ref.ne0;
++                                const int64_t out_ne1 = do_slice ? tp_spec.out_ne1 : ref.ne1;
++                                const uint64_t mb = strata::kernels::native_mmvq_weight_bytes(tensor.type, (int) out_ne0, (int) out_ne1);
++                                if (!arena.plan_add(mb)) { err = "native dense arena overflow"; return false; }
++                                if (arena_packed_copy(tensor, (int) out_ne0, (int) out_ne1)) {
++                                    if (!arena.plan_add(mb)) { err = "native dense arena overflow"; return false; }
++                                }
++                            }
++                        }
++                    }
++                    if (hc_native && tensor.name.rfind("blk.", 0) == 0 && hc_q8_name(tensor.name) &&
++                        tensor.shape.size() == 2 && !outside(tensor.name) && in_range(tensor.name) &&
++                        p_nq_seen.insert(tensor.name).second) {
++                        auto found = table.table_.find(tensor.name);
++                        if (found != table.table_.end() && found->second.hc_nq == nullptr &&
++                            tensor.shape[0] == (uint64_t) found->second.ne0 && tensor.shape[1] == (uint64_t) found->second.ne1) {
++                            const bool down = tensor.name.ends_with("_down.weight");
++                            const bool up = tensor.name.ends_with("_up.weight");
++                            const bool inj = tensor.name.ends_with("_inject.weight");
++                            const uint64_t ne0 = tensor.shape[0], ne1 = tensor.shape[1];
++                            uint64_t nb_nq = 0;
++                            if ((down || inj) && tensor.type == 12 && ne0 % 256 == 0)
++                                nb_nq = ne0 / 256 * 144 * ne1;
++                            else if (down && tensor.type == 14 && ne0 % 256 == 0)
++                                nb_nq = ne0 / 256 * ne1 * strata::kernels::kHcNqQ6kBlock;
++                            else if (up && tensor.type == 6 && ne0 == 320)
++                                nb_nq = ne1 * strata::kernels::kHcNqQ5Row;
++                            if (nb_nq > 0 && !arena.plan_add(nb_nq)) { err = "native dense arena overflow"; return false; }
++                        }
++                    }
++                    if (hc_q8_env() && hc_q8_name(tensor.name) && tensor.shape.size() == 2) {
++                        const bool f32_inj = hc_q8_inject_env() && tensor.type == 0 && tensor.name.ends_with("_inject.weight");
++                        if ((tensor.type == 8 || f32_inj) && (!hc_q8_stage_local() || (!outside(tensor.name) && in_range(tensor.name))) &&
++                            p_hc_seen.insert(tensor.name).second) {
++                            auto found = table.table_.find(tensor.name);
++                            if (found != table.table_.end() && found->second.hc_q8 == nullptr && found->second.ne0 % 32 == 0 &&
++                                tensor.shape[0] == (uint64_t) found->second.ne0 && tensor.shape[1] == (uint64_t) found->second.ne1) {
++                                const uint64_t hb = (uint64_t) found->second.ne0 / 32 * 34 * (uint64_t) found->second.ne1;
++                                if (!arena.plan_add(hb)) { err = "native dense arena overflow"; return false; }
++                            }
++                        }
++                    }
++                }
++            }
++            if (hc_q8_env()) {
++                for (const auto& [name, ref] : table.table_) {
++                    if (ref.q8_scale != nullptr || ref.hc_q8 != nullptr || name.rfind("blk.", 0) != 0 || !in_range(name) ||
++                        !hc_q8_name(name) || p_hc_seen.count(name) ||
++                        !(name.ends_with("_down.weight") || name.ends_with("_up.weight")))
++                        continue;
++                    if (ref.data == nullptr && ref.resident) continue;
++                    if (ref.ne0 % 32 == 0 && ref.elements == ref.ne0 * ref.ne1) {
++                        const uint64_t hb = (uint64_t) ref.elements / 32 * 34;
++                        if (!arena.plan_add(hb)) { err = "native dense arena overflow"; return false; }
++                    }
++                }
++            }
++            if (arena.cap > 0) {
++                size_t fb0 = 0, tb0 = 0, fb1 = 0, tb1 = 0;
++                (void) cudaMemGetInfo(&fb0, &tb0);
++                void* raw = nullptr;
++                const auto st = cudaMalloc(&raw, arena.cap);
++                if (st != cudaSuccess) {
++                    err = std::string("native dense arena alloc: ") + cudaGetErrorString(st);
++                    return false;
++                }
++                arena_own.reset(raw);
++                arena.bind(raw);
++                (void) cudaMemGetInfo(&fb1, &tb1);
++                const double drop_mib = fb0 > fb1 ? (double) (fb0 - fb1) / 1048576.0 : 0.0;
++                std::fprintf(stderr, "native dense: STRATA_NATIVE_DENSE_ARENA=1: %llu matrices packed into 1 arena "
++                                     "(%.1f MiB slab, %.1f MiB actual free drop)\n",
++                             (unsigned long long) arena.count, (double) arena.cap / 1048576.0, drop_mib);
++            }
++        }
++        auto alloc_weight = [&](uint64_t n, void*& out_ptr, DevicePtr& own) -> cudaError_t {
++            if (arena_on && arena.base != nullptr) {
++                out_ptr = arena.carve(n);
++                own.reset();
++                return out_ptr != nullptr ? cudaSuccess : cudaErrorMemoryAllocation;
++            }
++            void* raw = nullptr;
++            const auto st = cudaMalloc(&raw, n);
++            if (st == cudaSuccess) {
++                own.reset(raw);
++                out_ptr = raw;
++            }
++            return st;
++        };
+         for (const auto& path : shards) {
+             strata::GgufFile gguf(path);
+             const auto* count = gguf.get("split.count");
+@@ -528,19 +672,19 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+                     }
+                     const uint64_t n = (uint64_t) out_ne0 * (uint64_t) out_ne1;
+                     const std::vector<uint8_t> q8 = q8_0_of_bf16(bf16_src, n);
+-                    void* allocation = nullptr;
+-                    auto status = cudaMalloc(&allocation, q8.size());
+-                    DevicePtr data(allocation);
+-                    if (status == cudaSuccess) status = cudaMemcpy(data.get(), q8.data(), q8.size(), cudaMemcpyHostToDevice);
++                    void* data_ptr = nullptr;
++                    DevicePtr data;
++                    auto status = alloc_weight(q8.size(), data_ptr, data);
++                    if (status == cudaSuccess) status = cudaMemcpy(data_ptr, q8.data(), q8.size(), cudaMemcpyHostToDevice);
+                     if (status != cudaSuccess) {
+                         err = "native dense upload " + tensor.name + ": " + cudaGetErrorString(status); return false;
+                     }
+                     max_in = (std::max)(max_in, (int) out_ne0);
+                     total += q8.size();
+-                    allocated += alloc_bytes(q8.size());
++                    allocated += arena_on ? dense_arena_align_up(q8.size()) : alloc_bytes(q8.size());
+                     std::fprintf(stderr, "native dense: %s is BF16 in the file: served as Q8_0 like its siblings (#4741)\n",
+                                  tensor.name.c_str());
+-                    pending.push_back(Pending{&ref, 8, (uint64_t) q8.size(), std::move(data), DevicePtr(), false,
++                    pending.push_back(Pending{&ref, 8, (uint64_t) q8.size(), data_ptr, std::move(data), nullptr, DevicePtr(), false,
+                                               do_slice ? out_ne0 : 0, do_slice ? out_ne1 : 0});
+                     continue;
+                 }
+@@ -577,17 +721,17 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+                 const bool do_inplace = tensor.type == 8 && tensor.name != "blk.1.ple_key.weight" &&
+                                         strata::kernels::native_q8_0_inplace_enabled() &&
+                                         strata::kernels::native_q8_0_inplace_eligible((int) out_ne0, (int) out_ne1);
+-                void* allocation = nullptr;
+-                auto status = cudaMalloc(&allocation, bytes);
+-                DevicePtr data(allocation);
++                void* data_ptr = nullptr;
++                DevicePtr data;
++                auto status = alloc_weight(bytes, data_ptr, data);
+                 if (status == cudaSuccess) {
+                     if (do_inplace) {
+                         std::vector<uint8_t> host(bytes);
+                         strata::kernels::native_q8_0_pack_host(src_data, host.data(), (int) out_ne0,
+                                                                (int) out_ne1);
+-                        status = cudaMemcpy(data.get(), host.data(), bytes, cudaMemcpyHostToDevice);
++                        status = cudaMemcpy(data_ptr, host.data(), bytes, cudaMemcpyHostToDevice);
+                     } else {
+-                        status = cudaMemcpy(data.get(), src_data, bytes, cudaMemcpyHostToDevice);
++                        status = cudaMemcpy(data_ptr, src_data, bytes, cudaMemcpyHostToDevice);
+                     }
+                 }
+                 if (status != cudaSuccess) {
+@@ -595,7 +739,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+                 }
+                 max_in = (std::max)(max_in, (int) out_ne0);
+                 total += bytes;
+-                allocated += alloc_bytes(bytes);
++                allocated += arena_on ? dense_arena_align_up(bytes) : alloc_bytes(bytes);
+                 {
+                     const int64_t layer = layer_of(tensor.name);
+                     if (layer >= 0) {
+@@ -605,6 +749,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+                 }
+                 // STRATA_Q8_PACKED=1: a second, packed copy of an eligible Q8_0 matrix for the decode MMVQ (the GGUF
+                 // copy stays: the prompt path's GEMMs read it).
++                void* packed_ptr = nullptr;
+                 DevicePtr packed;
+                 if (!do_inplace && tensor.type == 8 && tensor.name != "blk.1.ple_key.weight" &&   // the PLE has its own kernel
+                     strata::kernels::native_q8_0_packed_enabled() &&
+@@ -612,11 +757,9 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+                     std::vector<uint8_t> host(bytes);
+                     strata::kernels::native_q8_0_pack_host(src_data, host.data(), (int) out_ne0,
+                                                            (int) out_ne1);
+-                    void* packed_allocation = nullptr;
+-                    auto packed_status = cudaMalloc(&packed_allocation, bytes);
+-                    packed.reset(packed_allocation);
++                    auto packed_status = alloc_weight(bytes, packed_ptr, packed);
+                     if (packed_status == cudaSuccess)
+-                        packed_status = cudaMemcpy(packed.get(), host.data(), bytes, cudaMemcpyHostToDevice);
++                        packed_status = cudaMemcpy(packed_ptr, host.data(), bytes, cudaMemcpyHostToDevice);
+                     if (packed_status != cudaSuccess) {
+                         err = "native dense packed upload " + tensor.name + ": " + cudaGetErrorString(packed_status);
+                         return false;
+@@ -624,9 +767,9 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+                 }
+                 if (strata::core::manifest::enabled()) {   // STRATA_MANIFEST: the dense formats as held, and the packed copies
+                     strata::core::manifest::instance().tensors("dense", strata::gguf_type_name((uint32_t) tensor.type), 1, bytes);
+-                    if (packed) strata::core::manifest::instance().tensors("dense_packed_copy", "Q8_0", 1, bytes);
++                    if (packed_ptr) strata::core::manifest::instance().tensors("dense_packed_copy", "Q8_0", 1, bytes);
+                 }
+-                pending.push_back(Pending{&ref, (int) tensor.type, bytes, std::move(data), std::move(packed), do_inplace,
++                pending.push_back(Pending{&ref, (int) tensor.type, bytes, data_ptr, std::move(data), packed_ptr, std::move(packed), do_inplace,
+                                           do_slice ? out_ne0 : 0, do_slice ? out_ne1 : 0});
+             }
+             if (strata::core::manifest::enabled()) {
+@@ -639,7 +782,6 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+             // STRATA_HC_NATIVE=1: the layers' hyper-connection projections as the GGUF stores them (Q4_K / Q6_K down and
+             // inject rows, Q5_0 up rows), repacked for the native verify read (fused_gr.hpp); the pack's BF16 rows stay for
+             // every other path.  This stage's layers only; another encoding keeps the BF16 read for that projection.
+-            static const bool hc_native = [] { const char* v = std::getenv("STRATA_HC_NATIVE"); return v != nullptr && v[0] == '1'; }();
+             if (hc_native)
+                 for (const auto& tensor : gguf.tensors()) {
+                     const std::string& name = tensor.name;
+@@ -669,15 +811,16 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+                         strata::kernels::hc_native_repack_q5_0_rows(src, host.data(), (int64_t) ne1);
+                     } else continue;
+                     void* dev = nullptr;
+-                    if (cudaMalloc(&dev, host.size()) != cudaSuccess ||
++                    DevicePtr nq_own;
++                    if (alloc_weight(host.size(), dev, nq_own) != cudaSuccess ||
+                         cudaMemcpy(dev, host.data(), host.size(), cudaMemcpyHostToDevice) != cudaSuccess) {
+                         err = "native dense (STRATA_HC_NATIVE) upload " + name; return false;
+                     }
+                     ref.hc_nq = dev;
+                     ref.hc_nq_fmt = fmt;
+-                    weights_.push_back(dev);
++                    if (nq_own) weights_.push_back(nq_own.release());
+                     hc_nq_bytes += host.size();
+-                    allocated += alloc_bytes(host.size());
++                    allocated += arena_on ? dense_arena_align_up(host.size()) : alloc_bytes(host.size());
+                     ++hc_nq_count;
+                     strata::core::manifest::instance().tensors("dense_hc_native_copy", fmt == 0 ? "Q4_K" : fmt == 1 ? "Q6_K->224" : "Q5_0->lane-major", 1, host.size());
+                 }
+@@ -705,15 +848,17 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+                     void* p = nullptr;
+                     std::vector<uint8_t> q8;
+                     if (f32_inject) q8 = q8_0_of((const float*) gguf.tensor_data(tensor), (uint64_t) ref.ne0 * (uint64_t) ref.ne1);
+-                    if (cudaMalloc(&p, bytes) != cudaSuccess ||
++                    DevicePtr hc_own;
++                    if (alloc_weight(bytes, p, hc_own) != cudaSuccess ||
+                         cudaMemcpy(p, f32_inject ? (const void*) q8.data() : gguf.tensor_data(tensor), bytes,
+                                    cudaMemcpyHostToDevice) != cudaSuccess) {
+                         err = "native dense (STRATA_HC_Q8) upload " + tensor.name; return false;
+                     }
+                     ref.hc_q8 = p;
+-                    weights_.push_back(p);
++                    if (hc_own) weights_.push_back(hc_own.release());
+                     hc_q8_bytes += bytes;
+-                    allocated += alloc_bytes(bytes);
++                    ++hc_q8_count;
++                    allocated += arena_on ? dense_arena_align_up(bytes) : alloc_bytes(bytes);
+                     strata::core::manifest::instance().tensors("dense_hc_q8_copy", f32_inject ? "F32->Q8_0" : "Q8_0", 1, bytes);
+                 }
+         }
+@@ -733,8 +878,9 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+                 }
+                 const uint64_t nb = (uint64_t) ref.elements / 32, bytes = nb * 34;
+                 void* p = nullptr;
+-                if (cudaMalloc(&p, bytes) != cudaSuccess) { err = "native dense (STRATA_HC_Q8) alloc " + name; return false; }
+-                weights_.push_back(p);
++                DevicePtr hc_own;
++                if (alloc_weight(bytes, p, hc_own) != cudaSuccess) { err = "native dense (STRATA_HC_Q8) alloc " + name; return false; }
++                if (hc_own) weights_.push_back(hc_own.release());
+                 if (skipped) {
+                     std::vector<uint16_t> host;
+                     if (!table.read_bf16_host(name, host, err)) return false;
+@@ -747,7 +893,8 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+                 }
+                 ref.hc_q8 = p;
+                 hc_q8_bytes += bytes;
+-                allocated += alloc_bytes(bytes);
++                ++hc_q8_count;
++                allocated += arena_on ? dense_arena_align_up(bytes) : alloc_bytes(bytes);
+                 ++made;
+             }
+             if (made && (cudaGetLastError() != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess)) {
+@@ -784,7 +931,12 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+         const auto status = cudaMalloc(&allocation, strata::kernels::native_q8_1_bytes(max_in));
+         DevicePtr scratch(allocation);
+         if (status != cudaSuccess) { err = std::string("native dense scratch: ") + cudaGetErrorString(status); return false; }        // All checks and allocations finish before publishing any reference.
+-        weights_.reserve(pending.size());
++        if (arena_own) {
++            weights_.push_back(arena_own.release());
++            allocated = dense_arena_granule_bytes(arena.cap);
++        } else {
++            weights_.reserve(weights_.size() + pending.size());
++        }
+         uint64_t packed_bytes = 0, inplace_bytes = 0;
+         size_t packed_count = 0, inplace_count = 0;
+         for (auto& item : pending) {
+@@ -793,25 +945,25 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+                 item.ref->ne1 = item.new_ne1;
+                 item.ref->elements = item.new_ne0 * item.new_ne1;
+             }
+-            item.ref->native_data = item.data.get();
++            item.ref->native_data = item.data_ptr;
+             item.ref->native_type = item.type;
+             item.ref->native_bytes = item.bytes;
+             item.ref->native_q8_1 = scratch.get();
+             if (item.inplace_packed) {
+-                strata::kernels::native_q8_0_packed_register(item.data.get(), item.data.get(), (int) item.ref->ne0,
++                strata::kernels::native_q8_0_packed_register(item.data_ptr, item.data_ptr, (int) item.ref->ne0,
+                                                              (int) item.ref->ne1);
+-                packed_keys_.push_back(item.data.get());
++                packed_keys_.push_back(item.data_ptr);
+                 inplace_bytes += item.bytes;
+                 ++inplace_count;
+-            } else if (item.packed) {
+-                strata::kernels::native_q8_0_packed_register(item.data.get(), item.packed.get(), (int) item.ref->ne0,
++            } else if (item.packed_ptr) {
++                strata::kernels::native_q8_0_packed_register(item.data_ptr, item.packed_ptr, (int) item.ref->ne0,
+                                                              (int) item.ref->ne1);
+-                packed_keys_.push_back(item.data.get());
++                packed_keys_.push_back(item.data_ptr);
+                 packed_bytes += item.bytes;
+                 ++packed_count;
+-                weights_.push_back(item.packed.release());
++                if (item.packed) weights_.push_back(item.packed.release());
+             }
+-            weights_.push_back(item.data.release());
++            if (item.data) weights_.push_back(item.data.release());
+         }
+         if (packed_count)
+             std::fprintf(stderr, "native dense: STRATA_Q8_PACKED=1 packed %zu Q8_0 matrices for decode (+%.1f MiB)\n",
+@@ -821,6 +973,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
+                          inplace_count, inplace_bytes / 1048576.0);
+         scratch_ = scratch.release();
+         bytes_ = total + hc_q8_bytes;
++        tensor_count_ = pending.size() + hc_q8_count + hc_nq_count;
+         layer_bytes_ = std::move(per_layer);
+         allocated_ = allocated;
+         if (hc_q8_skipped != 0 && strata::core::manifest::enabled())   // STRATA_MANIFEST: what the stage filter did not copy
+diff --git a/engine/src/core/verify.cpp b/engine/src/core/verify.cpp
+index ba04ed2..ae6e989 100644
+--- a/engine/src/core/verify.cpp
++++ b/engine/src/core/verify.cpp
+@@ -1583,8 +1583,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
+ #if defined(STRATA_GPU_METAL)
+         device_hits_ = false;
+ #else
+-        device_hits_ = !all_resident_ && !always_publish_ && hits.d_res != nullptr && hits.cache_base != nullptr &&
+-                       (tp_world_ > 1 || device_hits_env_on(std::getenv("STRATA_VERIFY_DEVICE_HITS")));
++        device_hits_ = !always_publish_ && hits.d_res != nullptr && hits.cache_base != nullptr &&
++                       (tp_world_ > 1 || (!all_resident_ && device_hits_env_on(std::getenv("STRATA_VERIFY_DEVICE_HITS"))));
+ #endif
+         if (device_hits_) device_plan_ = false;
+     }
+@@ -3311,7 +3311,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+         bool sh9_want = false;
+         {
+             const auto& lay_sh9 = strata::kernels::cpu::expert_layout();
+-            if (ar_on() && n >= 1 && n <= 8 && N == 2048 && g.n_ff == 512 && lfuse_on(n) && g_lfuse_gate() &&
++            if (ar_on() && tp_world_ <= 1 && n >= 1 && n <= 8 && N == 2048 && g.n_ff == 512 && lfuse_on(n) && g_lfuse_gate() &&
+                 lay_sh9.native && (size_t) l < lay_sh9.fmt.size() &&
+                 lay_sh9.fmt[(size_t) l].n_embd == 2048 && lay_sh9.fmt[(size_t) l].n_ff == 512 &&
+                 !lay_sh9.fmt[(size_t) l].had_gu && !lay_sh9.fmt[(size_t) l].had_d &&
+@@ -3416,7 +3416,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+                         return v == nullptr || v[0] == '\0' || v[0] != '0';
+                     }();
+                     const int route_plan_max_n = (strata::kernels::kVerifyMaxT >= 16 && route_w64_on) ? 64 : 8;
+-                    if (ar_on() && K == 8 && n <= route_plan_max_n && !rs_on_ && hits_.d_res != nullptr && route_and_plan_256x8_supported()) {
++                    if (ar_on() && tp_world_ <= 1 && K == 8 && n <= route_plan_max_n && !rs_on_ && hits_.d_res != nullptr && route_and_plan_256x8_supported()) {
+                         route_and_plan_256x8(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, n,
+                                              hits_.d_res + l * g.n_expert, hits_.cache_base, slot_off_d_,
+                                              (long long) hits_.blob, plan_ + (size_t) grp * (size_t) (plan_i32_ + 16),
+@@ -3468,7 +3468,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+             route_tail_renorm(ids_ + tb * K, w_ + tb * K, hits_.d_res + l * g.n_expert, n, (int) K, (int) g.n_expert,
+                               strata::core::tail_skip_rank(), cs);
+         }
+-        if (tp_rank_ > 0) {
++        if (tp_rank_ > 0 || tp_ar_on()) {
+             resident_hits_plan(ids_ + tb * K, n * (int) K, (int) K, hits_.d_res + l * g.n_expert, (int) g.n_expert,
+                                hits_.cache_base, slot_off_d_, (long long) hits_.blob,
+                                plan_ + (size_t) grp * (size_t) (plan_i32_ + 16), (long long) max_t_ * K, cs);
+@@ -3670,7 +3670,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+             }
+         };
+         bool hits_in_combine = false;
+-        if (tp_rank_ > 0) {
++        if (tp_rank_ > 0 || tp_ar_on()) {
+             stamp(l, 19, grp);
+             grouped(p_ptr, p_start, p_counts, 0, hit_out, true);
+             stamp(l, 20, grp);
+@@ -3829,7 +3829,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+         sh9_[grp] = {};
+ #endif
+         strata::dispatch::notef("combine layer: kind %ld (0 per-token, 1 multi, 2 multi+hits, 3 multi+hits gated)", (long) (sg_gated_[grp] ? 3 : hits_in_combine ? 2 : (dec_batch && n > 1 && native_moe_combine_enabled()) ? 1 : 0));
+-        if (tp_rank_ > 0) {
++        if (tp_rank_ > 0 || tp_ar_on()) {
+             try {
+                 native_moe_combine_multi_hits_only(hit_out, p_dst, p_counts + 1, w_ + tb * K,
+                                                    shared_ + tb * N, bo_ + tb * N, N, K, n, cs);
+@@ -5033,7 +5033,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
+         ? (ar_off_ ? launched_tree_nr_[sel_long_][T] : launched_tree_[sel_long_][T])
+         : (ar_off_ ? launched_nr_[sel_long_][T] : launched_[sel_long_][T]);
+     bool tp_ple_done = false;
+-    if (!pre && ar_on() && !test_stall && (early_ple_flag_mode() == 1 || (early_ple_flag_mode() == 2 && !graph_launched))) {
++    if (!pre && ar_on() && !test_stall && (tp_peer_ != nullptr || early_ple_flag_mode() == 1 || (early_ple_flag_mode() == 2 && !graph_launched))) {
+         if (do_ple) {
+             const Clock::time_point tp = Clock::now();
+             if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) return false;
+diff --git a/engine/src/kernels/cuda/fused_gr.cu b/engine/src/kernels/cuda/fused_gr.cu
+index 1e4d0e9..80c6569 100644
+--- a/engine/src/kernels/cuda/fused_gr.cu
++++ b/engine/src/kernels/cuda/fused_gr.cu
+@@ -3259,24 +3259,44 @@ void configure_q8_sm70_carveout() {
+ }
+ #endif
+ 
+-// Clean-room MIT sm_80+ INT8 Tensor Core Q8_0 hyper-connection read (STRATA_HC_Q8_TC, default ON on sm_80+ CUDA when
+-// STRATA_HC_Q8=1; =0 disables). Quantizes the block's smem activations to int8 + per-32 FP32 scale on the fly and runs
+-// mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 across all T<=8 tokens simultaneously (zero spills, 6-15 KB smem).
++// Clean-room MIT sm_75+ INT8 Tensor Core Q8_0 hyper-connection read (STRATA_HC_Q8_TC, default ON on sm_80+ CUDA when
++// STRATA_HC_Q8=1, opt-in on sm_75 Turing via STRATA_HC_Q8_TC=1|2; =0 disables). Quantizes the block's smem activations to
++// int8 + per-32 FP32 scale on the fly and runs mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 (or 4x m8n8k16 on sm_75,
++// bit-exact same int32 sums) across all T<=8 tokens simultaneously (zero spills, 19-21 KB smem).
++#if !defined(__HIPCC__) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 750)
++#define STRATA_GR_Q8_TC_INT8 1
++#else
++#define STRATA_GR_Q8_TC_INT8 0
++#endif
+ #if !defined(__HIPCC__) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800)
+ #define STRATA_GR_Q8_TC_SM80 1
+ #else
+ #define STRATA_GR_Q8_TC_SM80 0
+ #endif
+ 
+-#if STRATA_GR_Q8_TC_SM80
++#if STRATA_GR_Q8_TC_INT8
+ __device__ __forceinline__ void gr_mma_s8_m16n8k32(int32_t (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                                                    uint32_t b0, uint32_t b1) {
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+     asm volatile(
+         "mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
+         "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};\n"
+         : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3])
+         : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
++#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
++    asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {%0, %1}, {%2}, {%3}, {%0, %1};\n"
++                 : "+r"(d[0]), "+r"(d[1]) : "r"(a0), "r"(b0));
++    asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {%0, %1}, {%2}, {%3}, {%0, %1};\n"
++                 : "+r"(d[0]), "+r"(d[1]) : "r"(a2), "r"(b1));
++    asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {%0, %1}, {%2}, {%3}, {%0, %1};\n"
++                 : "+r"(d[2]), "+r"(d[3]) : "r"(a1), "r"(b0));
++    asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {%0, %1}, {%2}, {%3}, {%0, %1};\n"
++                 : "+r"(d[2]), "+r"(d[3]) : "r"(a3), "r"(b1));
++#endif
+ }
++#endif
++
++#if STRATA_GR_Q8_TC_SM80
+ 
+ __device__ __forceinline__ void gr_mma_bf16_m16n8k16(float (&d)[4], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                                                      uint32_t b0, uint32_t b1) {
+@@ -3605,7 +3625,7 @@ __global__ void __launch_bounds__(THREADS) gr_up_q8_bf16tc_kernel(GrMulti m, con
+ 
+ template <int T>
+ __global__ void __launch_bounds__(THREADS) gr_down_q8_tc_kernel(GrMulti m, float* __restrict__ part, float* __restrict__ ssg) {
+-#if STRATA_GR_Q8_TC_SM80
++#if STRATA_GR_Q8_TC_INT8
+     constexpr int NB = Q8_KC / 32;            // 20 Q8_0 blocks for Flash-Next (640 cols)
+     constexpr int ROW_BYTES = NB * Q8B;       // 680 bytes per row chunk (multiple of 8!)
+     constexpr int ROW_U2 = ROW_BYTES / 8;     // 85 uint2s per row chunk
+@@ -3758,7 +3778,7 @@ constexpr int UP8_BLOCKS = N / UP8_COLS;   // 320 CTAs (full wave saturation on
+ template <int T>
+ __global__ void __launch_bounds__(THREADS) gr_up_q8_tc_kernel(GrMulti m, const float* __restrict__ part,
+                                                               const float* __restrict__ ssg) {
+-#if STRATA_GR_Q8_TC_SM80
++#if STRATA_GR_Q8_TC_INT8
+     constexpr int NB_UP = LR / 32;                          // 10 Q8_0 blocks for LR=320
+     constexpr int STREAM_BYTES = UP8_COLS * NB_UP * Q8B;    // 8 * 340 = 2,720 contiguous bytes per stream (% 16 == 0!)
+     constexpr int STREAM_U4 = STREAM_BYTES / 16;            // 170 uint4s per stream (3 loads/thread!)
+@@ -4707,17 +4727,23 @@ static int hc_q8_tc_mode() {
+         return std::atoi(v);
+     }();
+     if (env == 0) return 0;
+-    static int ok[64] = {};
++    static int ok[64] = {};   // 2 = sm_80+ (default ON), 1 = sm_75 (opt-in via STRATA_HC_Q8_TC=1|2), -1 = unsupported
+     int dev = 0;
+     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { (void) cudaGetLastError(); return 0; }
+     if (ok[dev] == 0) {
+-        int ma = 0;
+-        const bool good = cudaDeviceGetAttribute(&ma, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+-                          strata::cc_major_of(ma) >= 8;
+-        if (!good) (void) cudaGetLastError();
+-        ok[dev] = good ? 1 : -1;
++        int ma = 0, mi = 0;
++        const bool got = cudaDeviceGetAttribute(&ma, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
++                         cudaDeviceGetAttribute(&mi, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess;
++        if (!got) {
++            (void) cudaGetLastError();
++            ok[dev] = -1;
++        } else {
++            const int cc = strata::cc_of(ma, mi);
++            ok[dev] = cc >= 80 ? 2 : (cc == 75 ? 1 : -1);
++        }
+     }
+     if (ok[dev] <= 0) return 0;
++    if (ok[dev] == 1) return env > 0 ? env : 0;   // sm_75 Turing: explicit opt-in via STRATA_HC_Q8_TC=1|2
+     return env > 0 ? env : 1;   // default 1 (exact gr_down_q8_fast + 320-CTA uint4 INT8 TC gr_up_q8_tc) on sm_80+ CUDA (STRATA_HC_Q8_TC=0 disables)
+ #endif
+ }
+diff --git a/engine/src/kernels/cuda/native_mmvq.cu b/engine/src/kernels/cuda/native_mmvq.cu
+index e562122..5f55d38 100644
+--- a/engine/src/kernels/cuda/native_mmvq.cu
++++ b/engine/src/kernels/cuda/native_mmvq.cu
+@@ -3877,6 +3877,15 @@ static int dense_i8_tc_min_t() {
+ 
+ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
+                  int n_in, int n_out, int ncols, void* stream) {
++    // In-place packed Q8_0 weights (STRATA_Q8_INPLACE=1 / STRATA_Q8_SM60=1) replace GGUF Q8_0 blocks with split
++    // qs/d planes, so registered weights MUST dispatch through q8_packed_mmvq before dense_i8_tc_mmvq (which reads
++    // raw GGUF Q8_0 blocks). This also lets unpacked Q8_0 matrices (such as output.weight and draft heads) use
++    // dense_i8_tc_mmvq when STRATA_DENSE_I8_TC_MIN_T allows it while dense projections stay on q8sm60::kernel.
++    if (ggml_type == 8 && (q8_inplace_on() || q8_sm60_on()) &&
++        q8_packed_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) {
++        strata::dispatch::kernel(strata::dispatch::kDense, 0, ggml_type, n_in, n_out, ncols);
++        return;
++    }
+     // Clean-room MIT coalesced INT8 Tensor Core path (sm_80+: RTX 3090 & RTX 5090):
+     // Evaluates T >= min_t (default 3; STRATA_DENSE_I8_TC=0 disables; STRATA_DENSE_I8_TC_MIN_T overrides)
+     // up to T=16 in a single coalesced smem-staged weight pass using mma.m16n8k32/k16.
+diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
+index e681034..32d4465 100644
+--- a/engine/src/prefill/prefill.cpp
++++ b/engine/src/prefill/prefill.cpp
+@@ -3290,7 +3290,7 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
+     if (st.kv_hybrid) return decline("the drafter's K/V is hybrid (kv_hybrid)");
+     if (mtp.device() != m.device) return decline("the drafter is on another device than this prefill path");
+     const auto t0 = Clock::now();
+-    const core::ModelGeometry& g = *m.g;
++    const core::ModelGeometry& g = mtp.geometry();
+     const int64_t Nn = g.n_embd, HCN = g.hc * g.n_embd, KV = g.n_head_kv * g.head_dim;
+     constexpr int kQ8_0 = 8;   // GGML_TYPE_Q8_0
+     const float* w_ne = mtp.tensor_f32("pre_fc_norm_embedding.weight");
+@@ -3433,7 +3433,8 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
+             strata::kernels::kv_append_q4(st.k_q4, st.v_q4, st.page_table, c0, nb, Kc, Vc, s, m.cs, &st.host);
+         } else {
+             kv_append(Kc, Vc, nb, c0, st.page_table, s.page_size, st.kv_int8 ? nullptr : st.k_pool,
+-                      st.kv_int8 ? nullptr : st.v_pool, st.k_q, st.v_q, st.k_scale, st.v_scale, m.cs, &st.host);
++                      st.kv_int8 ? nullptr : st.v_pool, st.k_q, st.v_q, st.k_scale, st.v_scale, m.cs, &st.host,
++                      nullptr, (int) s.n_head_kv);
+         }
+     }
+     if (cudaStreamSynchronize(m.cs) != cudaSuccess) {
+diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
+index 53501d5..beca461 100644
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -1090,6 +1090,7 @@ struct Options {
+     /// Plan v0.3 P6: a draft enters the verify window only while every draft before it (and itself) has at least
+     /// this probability under the draft layer; 0 = always --spec-1 drafts.
+     double spec_min_p = 0.0;
++    int64_t spec_long_ctx = 0;   ///< ONE-ENG: a request whose prompt has this many tokens or more drafts one token (a window of 2) whatever --spec K says; 0 = off
+     /// Stop when the model emits an end-of-turn token (<|endoftext|> 248044, <|im_end|> 248046, or --eos-ids).
+     bool stop_eos = false;
+     std::vector<int64_t> eos_ids = {248044, 248046};
+@@ -1222,6 +1223,7 @@ struct Options {
+     /// output (the default) is the layer's completed output, the mean of the hc streams - every pinned pack (incoai/Flash-Next).  block-input is the
+     /// NEXT layer's input, after its hyper-connection mix and per-stream norm and before attention - the RadixArk/Qwen4-DFlash2 and SGLang taps.
+     bool draft_tap_block = false;
++    bool draft_tap_explicit = false;
+     /// --draft-fallback mtp|none (with --draft dflash2): none = the MTP layer is NOT loaded, DFlash2 is the only drafter (the draft vocabulary still comes
+     /// from <mtp>/draft_vocab.bin).  A DFlash2 that cannot start then ends the start with an error: nothing drafts instead.  A per-run choice, not a per-round one.
+     /// Unset: `--draft dflash2` means none (the owner's order: the DFlash2 and the MTP layer are never loaded together unless asked); `--draft auto` needs both.
+@@ -1402,6 +1404,8 @@ void usage() {
+                  "                       writes 4; --suffix-draft lets it grow by 2, up to 8, where a repeat is likely)\n"
+                  "  --spec-min-p P       how sure the draft layer must be to extend a verify window by another guess\n"
+                  "                       (setup writes 0.5; --calibrate measures it on this PC, see docs/DETAILS.md)\n"
++                 "  --spec-long-ctx N    a request whose prompt has N tokens or more drafts one token per check whatever\n"
++                 "                       --spec says (a deeper window pays at a short context, costs at a long one); 0 = off\n"
+                  "  --lookup-chain K     opt-in: after the MTP's drafts, add up to K prompt-lookup drafts that continue\n"
+                  "                       them (the window grows to at most 8; default 0 = off)\n"
+                  "  --lookup-chain-min M  the shortest context match --lookup-chain extends on (default 3)\n"
+@@ -1417,9 +1421,9 @@ void usage() {
+ #endif
+                  "  --draft mtp|dflash2  the draft source (default mtp); dflash2 needs --draft-model PACK (tools/dflash2_pack.py)\n"
+                  "                       and loads no MTP layer (--draft-fallback mtp keeps it as the fallback) (opt-in, Flash-Next, CUDA / HIP)\n"
+-                 "  --draft-tap output|block-input  which tensor of each target layer PACK reads (default output: the layer's completed output, the\n"
+-                 "                       mean of the hc streams, every pinned pack; block-input: the next layer's input after its hyper-connection mix\n"
+-                 "                       and per-stream norm, before attention - the RadixArk/Qwen4-DFlash2 tap) (CUDA / HIP)\n"
++                 "  --draft-tap output|block-input  which tensor of each target layer PACK reads (default auto: block-input\n"
++                 "                       for Qwen4 / cfg tap block-input packs, output for Flash-Next and other packs;\n"
++                 "                       passing --draft-tap output or block-input always overrides) (CUDA / HIP)\n"
+                  "  --draft-fallback mtp|none  with --draft dflash2 (default none): none = the MTP layer is not loaded at all, DFlash2 is the only drafter and a DFlash2 that cannot start is an error;\n"
+                  "                       mtp = load both, the MTP drafts if DFlash2 cannot start (--draft auto always loads both)\n"
+                  "                       (the MTP layer's ~0.9 GiB of VRAM goes to the expert cache; --mtp DIR is still needed for DIR/draft_vocab.bin)\n"
+@@ -4273,6 +4277,7 @@ int main(int argc, char** argv) {
+         else if (a == "--adapt-min-gain") o.adapt_min_gain = (float) std::atof(next("--adapt-min-gain"));
+         else if (a == "--adapt-async") { o.adapt_async = std::atoi(next("--adapt-async")) != 0 ? 1 : 0; o.adapt_async_given = o.adapt_async; }
+         else if (a == "--spec-min-p") o.spec_min_p = std::atof(next("--spec-min-p"));
++        else if (a == "--spec-long-ctx") o.spec_long_ctx = std::max<int64_t>(0, std::atoll(next("--spec-long-ctx")));
+         else if (a == "--stop-eos") o.stop_eos = true;
+         else if (a == "--spec-split") o.spec_split = true;
+         else if (a == "--layer-split") o.layer_split = next("--layer-split");
+@@ -4373,6 +4378,7 @@ int main(int argc, char** argv) {
+         else if (a == "--draft-model") o.draft_model = next("--draft-model");
+         else if (a == "--draft-tap") {
+             const std::string v = next("--draft-tap");
++            o.draft_tap_explicit = true;
+ #if defined(STRATA_GPU_METAL)
+             if (v != "output") {   // the Metal window writes each layer's completed output itself (metal/src/engine/window.cpp); nothing there takes the block input
+                 std::fprintf(stderr, "strata generate: --draft-tap block-input is not implemented on the Metal engine (its taps are the layer's completed output)\n");
+@@ -8439,12 +8445,16 @@ int main(int argc, char** argv) {
+         std::vector<std::pair<int32_t, int32_t>> p0;
+         p0.reserve(profile.size() / 2 + 1);
+         tp_profile1.reserve(profile.size() / 2 + 1);
+-        size_t rank_idx = 0;
++        // Balance rank 0 / rank 1 per layer in hot-rank order so both GPUs hold equal experts per layer
++        // (eliminates per-layer owner imbalance during prefill & all-resident TP2 decode while keeping global hot priority).
++        std::vector<uint32_t> layer_rank((size_t) g.n_layers, 0);
+         for (const auto& pr : profile) {
++            if (pr.first < 0 || pr.first >= g.n_layers || pr.second < 0 || pr.second >= g.n_expert) continue;
+             const size_t idx = (size_t) pr.first * (size_t) g.n_expert + (size_t) pr.second;
+             if (idx >= seen.size() || seen[idx]) continue;
+             seen[idx] = 1;
+-            if ((rank_idx++ & 1) == 0) {
++            const uint32_t lr = layer_rank[(size_t) pr.first]++;
++            if (((lr + (uint32_t) pr.first) & 1u) == 0u) {
+                 tp_owner_r0[idx] = 1;
+                 p0.push_back(pr);
+             } else {
+@@ -9129,6 +9139,18 @@ int main(int argc, char** argv) {
+                 };
+                 if (df2.load(o.draft_model, multi_gpu && last_st != nullptr && !df2_first ? last_st->dev : 0, err) && df2_matches_target(err)) {
+                     use_df2 = true;
++#if !defined(STRATA_GPU_METAL)
++                    if (!o.draft_tap_explicit) {
++                        const auto auto_tap = strata::core::tap_plan::resolve_default(
++                            df2.pack_tap(), df2.pack_source(), (int) g.n_embd, (int) g.n_layers);
++                        if (auto_tap == strata::core::tap_plan::Style::BlockInput &&
++                            strata::core::tap_plan::total(df2.tap_layers(), (int) g.n_layers) == (int) df2.tap_layers().size()) {
++                            o.draft_tap_block = true;
++                            std::fprintf(stderr, "strata generate: --draft-tap auto: block-input (%s; pass --draft-tap output to override)\n",
++                                         !df2.pack_tap().empty() ? "pack cfg tap" : (!df2.pack_source().empty() ? df2.pack_source().c_str() : "Qwen4 geometry"));
++                        }
++                    }
++#endif
+                     // --draft-tap block-input reads the NEXT layer's input, so every pack tap needs a layer after it; the drafter allocated a landing row
+                     // for each tap and the verifier must keep exactly those (core/tap_plan.hpp).  A pack whose last target layer is the model's last-but-one
+                     // cannot be served this way: said once, and the start ends rather than the drafter silently reading a stale tap row.
+@@ -10190,8 +10212,9 @@ int main(int argc, char** argv) {
+             (int64_t) free_b, reserve, blob, min_slots, late_mib);
+         post_cache_late_b = auto_slots.late_priced ? (late_mib << 20) : 0;
+         post_cache_extra_b = (prefill_mib << 20) + mtp_bind + post_cache_late_b;
+-        int64_t slots = auto_slots.slots;
+-        if (!profile.empty()) slots = std::min<int64_t>(slots, (int64_t) profile.size());
++        const int64_t model_experts = (g.n_layers > 0 && g.n_expert > 0)
++            ? (int64_t) g.n_layers * (int64_t) g.n_expert : 0;
++        int64_t slots = strata::core::cap_auto_cache_slots(auto_slots.slots, (int64_t) profile.size(), model_experts);
+ #if defined(STRATA_GPU_METAL)
+         // Metal: the decode window reads its experts from its own arena (metal/src/engine/window.cpp), and the device copies the shared host
+         // code makes - this cache included - are given back before the arena is sized.  An auto cache of everything that is "free" (14.56 GiB on
+@@ -10256,9 +10279,8 @@ int main(int argc, char** argv) {
+                 min_slots = tight_min;
+                 g_lend_keep = kTightKeep;
+                 auto_slots = strata::core::auto_cache_slots((int64_t) free_b, reserve, blob, min_slots, strata::qwen_defaults_026() ? 0 : strata::core::kLateAllocMib);
+-                int64_t s3 = auto_slots.slots;
+-                if (!profile.empty()) s3 = std::min<int64_t>(s3, (int64_t) profile.size());
+-                o.expert_cache = (int) std::max<int64_t>(s3, 0);
++                const int64_t s3 = strata::core::cap_auto_cache_slots(auto_slots.slots, (int64_t) profile.size(), model_experts);
++                o.expert_cache = (int) s3;
+             }
+         }
+         // #496: the verify window cannot start without a cache (#174), and a cache too small to lend the prompt path
+@@ -10277,8 +10299,9 @@ int main(int argc, char** argv) {
+             const int64_t fit_mib = ((int64_t) free_b - mtp_bind - pipe_first - min_slots * blob) / (1 << 20) - prefill_mib;
+             if (fit_mib >= kSmallReserveMib) {
+                 const int r = (int) std::min<int64_t>(fit_mib, o.vram_reserve_mib);
+-                int64_t s2 = ((int64_t) free_b - ((((int64_t) r + prefill_mib) << 20) + mtp_bind + pipe_first)) / blob;
+-                if (!profile.empty()) s2 = std::min<int64_t>(s2, (int64_t) profile.size());
++                const int64_t s2 = strata::core::cap_auto_cache_slots(
++                    ((int64_t) free_b - ((((int64_t) r + prefill_mib) << 20) + mtp_bind + pipe_first)) / blob,
++                    (int64_t) profile.size(), model_experts);
+                 std::fprintf(stderr, "strata generate: expert cache auto: the %d MiB reserve leaves too few slots on "
+                                      "this card (a working cache needs %lld): a %d MiB reserve instead -> %lld slots\n",
+                              o.vram_reserve_mib, (long long) min_slots, r, (long long) s2);
+@@ -10327,19 +10350,19 @@ int main(int argc, char** argv) {
+             if (native_head.to_host(herr)) {
+                 free_b = strata::core::device_free_bytes();
+                 strata::core::AutoCacheSlots a2 = strata::core::auto_cache_slots((int64_t) free_b, reserve, blob, min_slots, strata::qwen_defaults_026() ? 0 : strata::core::kLateAllocMib);
+-                int64_t s4 = a2.slots;
+-                if (!profile.empty()) s4 = std::min<int64_t>(s4, (int64_t) profile.size());
++                int64_t s4 = strata::core::cap_auto_cache_slots(a2.slots, (int64_t) profile.size(), model_experts);
+                 if (s4 < min_slots && o.vram_reserve_mib > kSmallReserveMib) {   // the reserve lowered for the smaller cache, as above
+                     const int64_t fit_mib = ((int64_t) free_b - mtp_bind - pipe_first - min_slots * blob) / (1 << 20) - prefill_mib;
+                     if (fit_mib >= kSmallReserveMib) {
+                         const int r = (int) std::min<int64_t>(fit_mib, o.vram_reserve_mib);
+-                        s4 = ((int64_t) free_b - ((((int64_t) r + prefill_mib) << 20) + mtp_bind + pipe_first)) / blob;
+-                        if (!profile.empty()) s4 = std::min<int64_t>(s4, (int64_t) profile.size());
++                        s4 = strata::core::cap_auto_cache_slots(
++                            ((int64_t) free_b - ((((int64_t) r + prefill_mib) << 20) + mtp_bind + pipe_first)) / blob,
++                            (int64_t) profile.size(), model_experts);
+                         o.vram_reserve_mib = r;
+                         reserve_adapted = true;
+                     }
+                 }
+-                o.expert_cache = (int) std::max<int64_t>(s4, 0);
++                o.expert_cache = (int) s4;
+                 std::fprintf(stderr, "strata generate: short of GPU memory: the cache had no room, so the output head (%llu MiB) moves to pinned host memory and is read over PCIe for "
+                                      "every logits row: decode is slower; the cache is now %d slots\n", (unsigned long long) (native_head.weight_bytes() >> 20), o.expert_cache);
+             } else {
+@@ -17966,6 +17989,7 @@ int main(int argc, char** argv) {
+         // --draft auto: a request that drafts with the MTP layer has its own widest window (the MTP loses to itself above 4 on Blackwell), the DFlash2 requests S_mtp_wide
+         const int S_mtp_narrow = o.draft_auto ? std::min(S_mtp_wide, std::max(2, o.draft_mtp_spec)) : S_mtp_wide;
+         int S_mtp = S_mtp_wide;   // this request's (set when it starts)
++        int S_mtp_uncapped = -1;  // --spec-long-ctx: the window before a long prompt capped it
+         int S_look = S;   // --draft auto: the widest window a prompt-lookup draft may make for this request (the MTP requests keep the MTP's width, as without DFlash2)
+         int df2_serve_win_cap = S;   // lowered at runtime if a DFlash2 verify window graph capture runs out of VRAM
+         if (use_mtp && S_mtp < S) mtp.set_max_drafts(S_mtp - 1);
+@@ -21017,6 +21041,15 @@ int main(int argc, char** argv) {
+                 S_look = req_df2 ? std::min(S, df2_serve_win_cap) : std::min(S, S_mtp_narrow);
+                 if (use_mtp) mtp.set_max_drafts(S_mtp - 1);
+             }
++            // ONE-ENG --spec-long-ctx N: a deeper MTP window pays at a short context and costs at a long one (RTX 5070, v2 Compact: --spec 3
++            // short 131.8 vs 118.1 tok/s, 16K 159.4 vs 180.8); the drafts are only proposals, the verified tokens are the same (200 of 200 ids
++            // in 8 of 8 cases on a P100).  A request whose prompt has N tokens or more drafts one token.
++            if (o.spec_long_ctx > 0 && use_mtp && !req_df2) {
++                if (S_mtp_uncapped < 0) S_mtp_uncapped = S_mtp;
++                else if (!(use_df2 && o.draft_auto)) S_mtp = S_mtp_uncapped;
++                if (n >= o.spec_long_ctx && S_mtp > 2) S_mtp = 2;
++                mtp.set_max_drafts(S_mtp - 1);
++            }
+             if (req_prefill_only && (geni || o.batch > 0 || n < 2)) {
+                 std::printf("ERR prefill=1 needs a text prompt of at least 2 tokens and no --batch\n");
+                 continue;
+@@ -24897,6 +24930,8 @@ int main(int argc, char** argv) {
+                     const int kd = sfx.propose(S_look - 1, sbuf.data());
+                     const int md = sfx.last_match();
+                     const strata::spec::DraftPolicy::Pick pk = kd > 0 ? policy.choose(S_mtp, kd, md) : strata::spec::DraftPolicy::Pick{};
++                    const float* tpd = df2_win_taps(dfr_n, err);
++                    if (tpd == nullptr) { std::printf("ERR %s\n", err.c_str()); return 1; }
+                     if (kd > 0 && pk.lookup) {
+                         dfr_lookup = true; dfr_T = pk.t; dfr_match = md;
+                         if (solo_df2_defer && n_stages == 1) {
+@@ -24912,13 +24947,13 @@ int main(int argc, char** argv) {
+                             solo_dfr_cnt += dfr_n;
+                         } else {
+                             if (!flush_solo_df2(dfr_pos)) { std::printf("ERR %s\n", err.c_str()); return 1; }
+-                            if (!df2.context(ver.tap_dev(), dfr_n, dfr_pos, err)) { std::printf("ERR %s\n", err.c_str()); return 1; }
++                            if (!df2.context(tpd, dfr_n, dfr_pos, err)) { std::printf("ERR %s\n", err.c_str()); return 1; }
+                         }
+                     } else {
+                         if (!flush_solo_df2(dfr_pos)) { std::printf("ERR %s\n", err.c_str()); return 1; }
+                         int32_t dd[strata::core::Dflash2Drafter::kDrafts];
+                         float pp[strata::core::Dflash2Drafter::kDrafts];
+-                        if (!df2.draft(ver.tap_dev(), dfr_n, dfr_pos, dfr_anchor, dd, pp, err)) { std::printf("ERR %s\n", err.c_str()); return 1; }
++                        if (!df2.draft(tpd, dfr_n, dfr_pos, dfr_anchor, dd, pp, err)) { std::printf("ERR %s\n", err.c_str()); return 1; }
+                         for (size_t i = 0; i < drafts.size() && i < (size_t) strata::core::Dflash2Drafter::kDrafts; ++i) { drafts[i] = dd[i]; dprob[i] = pp[i]; }
+                     }
+                 }
+@@ -25352,7 +25387,8 @@ int main(int argc, char** argv) {
+                     const Clock::time_point tk0 = Clock::now();
+                     // queued on the idle drafter's own stream, overlapped with the other's draft; keep_sync() below waits before the next window rewrites the taps / rows
+                     if (!req_df2) {
+-                        if (!df2.context_async(ver.tap_dev(), a + 1, p, err)) { if (adapt_thr.joinable()) adapt_thr.join(); std::printf("ERR %s\n", err.c_str()); return 1; }
++                        const float* tpk = df2_win_taps(a + 1, err);
++                        if (tpk == nullptr || !df2.context_async(tpk, a + 1, p, err)) { if (adapt_thr.joinable()) adapt_thr.join(); std::printf("ERR %s\n", err.c_str()); return 1; }
+                         keep_pending = true;
+                     } else if (use_mtp) {
+                         if (!mtp.prefill(ver.final_R_all(), outv.data(), a + 1, p, err, false)) { if (adapt_thr.joinable()) adapt_thr.join(); std::printf("ERR %s\n", err.c_str()); return 1; }
+diff --git a/engine/tests/core/native_dense_price_test.cpp b/engine/tests/core/native_dense_price_test.cpp
+index 7b075c0..6fe1397 100644
+--- a/engine/tests/core/native_dense_price_test.cpp
++++ b/engine/tests/core/native_dense_price_test.cpp
+@@ -130,11 +130,18 @@ int main() {
+         std::printf("native_dense_price_test: no CUDA device, skipped\n");
+         return 77;
+     }
++    auto set_flag = [](const char* name, const char* value) {
+ #if defined(_WIN32)
+-    _putenv_s("STRATA_HC_Q8", "1");
++        _putenv_s(name, value);
+ #else
+-    setenv("STRATA_HC_Q8", "1", 1);
++        setenv(name, value, 1);
+ #endif
++    };
++    set_flag("STRATA_HC_Q8", "1");
++    set_flag("STRATA_NATIVE_DENSE_ARENA", "0");
++    set_flag("STRATA_Q8_PACKED", "1");
++    set_flag("STRATA_Q8_INPLACE", "0");
++    set_flag("STRATA_Q8_SM60", "0");
+     TempDir tmp;
+     const fs::path pack = tmp.path / "pack";
+     write_pack(pack);
+@@ -158,6 +165,20 @@ int main() {
+     check(s01.priced == s01.loaded, "layers [0, 2): priced == allocated by load (" + std::to_string(s01.priced) + " / " + std::to_string(s01.loaded) + ")");
+     check(s0.weights == s0.loaded && s1.weights == s1.loaded, "weight_bytes() counts the hc rows too");
+ 
++    // Each 2048 x 2048 Q8_0 matrix takes 4.25 MiB. Only the projection gets a second copy.
++    set_flag("STRATA_NATIVE_DENSE_ARENA", "1");
++    std::ofstream(pack / "index.txt", std::ios::binary)
++        << "# align 256 pool 256 tensors 2\n"
++        << "blk.1.attn_qkv.weight 0 0 0 0 0 0 2048 2048 8 0 32 0 0 0 0 0 0 0\n"
++        << "blk.1.ple_key.weight 0 0 0 0 0 0 2048 2048 8 0 32 0 0 0 0 0 0 0\n";
++    fixture::write(shard, arch_keys(), {{"blk.1.attn_qkv.weight", {2048, 2048}, 8, 1},
++                                        {"blk.1.ple_key.weight", {2048, 2048}, 8, 2}});
++    const Stage packed = run(pack, shard, 1, 2);
++    check(packed.ok, "packed arena stage loads " + packed.err);
++    check(packed.loaded == (14ull << 20), "two projection copies and one PLE key round together to 14 MiB");
++    check(packed.priced == packed.loaded, "packed arena price matches load (" + std::to_string(packed.priced) +
++                                          " / " + std::to_string(packed.loaded) + ")");
++
+     std::printf(g_fail ? "native_dense_price_test: %d FAILED\n" : "native_dense_price_test: all passed\n", g_fail);
+     return g_fail ? 1 : 0;
+ }
+diff --git a/engine/tests/core/tap_plan_test.cpp b/engine/tests/core/tap_plan_test.cpp
+index 732f6ed..61f6f75 100644
+--- a/engine/tests/core/tap_plan_test.cpp
++++ b/engine/tests/core/tap_plan_test.cpp
+@@ -73,6 +73,15 @@ int main() {
+         const auto s1 = tp::stage_layers(flash, tp::Style::Output, 12, 28, 48);
+         check(s1 == ids({15, 25}) && tp::slot0(flash, tp::Style::Output, 12, 48) == 1, "Flash-Next split: stage 1 keeps 15,25 at slot0 1");
+     }
++    {
++        // 5: resolve_default auto-detection when --draft-tap is omitted
++        check(tp::resolve_default("block-input", "", 2560, 48) == tp::Style::BlockInput, "resolve_default: explicit pack cfg tap block-input wins");
++        check(tp::resolve_default("output", "RadixArk/Qwen4-35B-A3B-Dflash2", 2048, 40) == tp::Style::Output, "resolve_default: explicit pack cfg tap output overrides Qwen4");
++        check(tp::resolve_default("", "RadixArk/Qwen4-35B-A3B-Dflash2", 2048, 40) == tp::Style::BlockInput, "resolve_default: RadixArk Qwen4 source selects block-input");
++        check(tp::resolve_default("", "", 2048, 40) == tp::Style::BlockInput, "resolve_default: Qwen4 geometry (2048, 40 layers) selects block-input");
++        check(tp::resolve_default("", "incoai/Qwen3.8-Flash-Next-DFlash2", 2560, 48) == tp::Style::Output, "resolve_default: Flash-Next keeps output");
++        check(tp::resolve_default("", "", 2560, 48) == tp::Style::Output, "resolve_default: generic 48-layer model keeps output");
++    }
+     if (g_fail != 0) std::printf("tap_plan_test: %d FAILED\n", g_fail);
+     return g_fail == 0 ? 0 : 1;
+ }
