@@ -38,7 +38,7 @@ index 9b7249e..a19c93e 100644
 +}
 +
  }  // namespace strata::core
-diff --git a/home/airium/src/LOCAL-LLM/strata-worktrees/q4lite-20261216/engine/include/strata/core/dense_arena.hpp b/engine/include/strata/core/dense_arena.hpp
+diff --git a/engine/include/strata/core/dense_arena.hpp b/engine/include/strata/core/dense_arena.hpp
 new file mode 100644
 index 0000000..681fe5e
 --- /dev/null
@@ -230,7 +230,7 @@ index c9ee295..5b432c4 100644
      std::printf("auto_cache_test: %d checks passed\n", checks);
      return 0;
  }
-diff --git a/home/airium/src/LOCAL-LLM/strata-worktrees/q4lite-20261216/engine/src/core/dense_arena_test.cpp b/engine/src/core/dense_arena_test.cpp
+diff --git a/engine/src/core/dense_arena_test.cpp b/engine/src/core/dense_arena_test.cpp
 new file mode 100644
 index 0000000..716f656
 --- /dev/null
