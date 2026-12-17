@@ -15,6 +15,8 @@ cli_profile=""
 cli_gpu=""
 cli_port=""
 cli_host=""
+cli_max_context=""
+cli_vram_reserve=""
 passthrough=()
 while (($#)); do
   case "$1" in
@@ -38,6 +40,14 @@ while (($#)); do
       [[ $# -ge 2 && "$2" != -* ]] || { echo "serve.sh: --host needs a host address" >&2; exit 2; }
       cli_host=$2; shift 2 ;;
     --host=*) cli_host=${1#--host=}; shift ;;
+    --max-context)
+      [[ $# -ge 2 && "$2" != -* ]] || { echo "serve.sh: --max-context needs a token count" >&2; exit 2; }
+      cli_max_context=$2; shift 2 ;;
+    --max-context=*) cli_max_context=${1#--max-context=}; shift ;;
+    --vram-reserve-mib)
+      [[ $# -ge 2 && "$2" != -* ]] || { echo "serve.sh: --vram-reserve-mib needs auto or an integer >= 100" >&2; exit 2; }
+      cli_vram_reserve=$2; shift 2 ;;
+    --vram-reserve-mib=*) cli_vram_reserve=${1#--vram-reserve-mib=}; shift ;;
     *) passthrough+=("$1"); shift ;;
   esac
 done
@@ -52,8 +62,9 @@ else
   # Per-route config mode: load optional routes/<route>/config.env while preserving
   # explicit caller environment overrides.
   _caller_keys=(
-    PROFILE GPU_DEVICES HOST PORT SERVED_NAME
-    VISION_MODE VISION_CUDA_DEVICE VISION_MAX_TOKENS VISION_THREADS VISION_BIN VISION_LIBRARY_PATH
+    PROFILE GPU_DEVICES HOST PORT SERVED_NAME MAX_CONTEXT
+    VRAM_RESERVE_MIB GPU_PREFLIGHT GPU_BUSY_ABORT_MIB
+    VISION_MODE VISION_CUDA_DEVICE VISION_MAX_TOKENS VISION_THREADS VISION_BIN VISION_LIBRARY_PATH VISION_VRAM_RESERVE_MIB
     RUNTIME_DIR CPU_NUMA_POLICY
     MODEL_ROOT TARGET_MODEL PLE_GGUF MMPROJ PACK_DIR DRAFT_PACK MTP_DIR
     PERSISTENT_CACHE_DIR PERSISTENT_CACHE_GIB PERSISTENT_CACHE_MIN_TOKENS
@@ -86,6 +97,8 @@ fi
 [[ -z "$cli_gpu" ]] || GPU_DEVICES=$cli_gpu
 [[ -z "$cli_port" ]] || PORT=$cli_port
 [[ -z "$cli_host" ]] || HOST=$cli_host
+[[ -z "$cli_max_context" ]] || MAX_CONTEXT=$cli_max_context
+[[ -z "$cli_vram_reserve" ]] || VRAM_RESERVE_MIB=$cli_vram_reserve
 
 case "${VISION_MODE:-}" in
   ""|off|cpu|gpu) ;;
@@ -111,6 +124,10 @@ export ROUTE_DIR ROUTE_ID PROFILE GPU_DEVICES RUNTIME_DIR
 [[ -z "${PORT:-}" ]] || export PORT
 [[ -z "${CPU_NUMA_POLICY:-}" ]] || export CPU_NUMA_POLICY
 [[ -z "${SERVED_NAME:-}" ]] || export SERVED_NAME
+[[ -z "${MAX_CONTEXT:-}" ]] || export MAX_CONTEXT
+[[ -z "${VRAM_RESERVE_MIB:-}" ]] || export VRAM_RESERVE_MIB
+[[ -z "${GPU_PREFLIGHT:-}" ]] || export GPU_PREFLIGHT
+[[ -z "${GPU_BUSY_ABORT_MIB:-}" ]] || export GPU_BUSY_ABORT_MIB
 
 if [[ -z "${PYTHON_BIN:-}" ]]; then
   if [[ -x "${ROOT}/.venv/bin/python" ]]; then

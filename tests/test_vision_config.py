@@ -19,20 +19,21 @@ class VisionConfig(unittest.TestCase):
                                   env=env, text=True, capture_output=True)
 
     def test_disabled_is_the_existing_text_route(self):
-        result = self.render(VISION_MODE="off")
+        result = self.render(VISION_MODE="off", GPU_PREFLIGHT="off")
         self.assertEqual(result.returncode, 0, result.stderr)
         cfg = json.loads(result.stdout)
         self.assertNotIn("vision", cfg)
         self.assertNotIn("--vision", cfg["args"])
-        self.assertNotIn("--vram-reserve-mib", cfg["args"])
+        self.assertEqual(cfg["args"].count("--vram-reserve-mib"), 1)
+        self.assertEqual(cfg["args"][cfg["args"].index("--vram-reserve-mib") + 1], "700")
 
     def test_cpu_enables_native_vision_without_taking_expert_vram(self):
-        cfg = json.loads(self.render(VISION_MODE="cpu", MMPROJ="/models/matched-f16.gguf").stdout)
+        cfg = json.loads(self.render(VISION_MODE="cpu", MMPROJ="/models/matched-f16.gguf", GPU_PREFLIGHT="off").stdout)
         self.assertIn("--vision", cfg["args"])
         self.assertFalse(cfg["vision"]["gpu"])
         self.assertEqual(cfg["vision"]["max_tokens"], 1024)
         self.assertEqual(cfg["vision"]["mmproj"], "/models/matched-f16.gguf")
-        self.assertNotIn("--vram-reserve-mib", cfg["args"])
+        self.assertEqual(cfg["args"].count("--vram-reserve-mib"), 1)
         self.assertEqual(cfg["gpu"], [2, 3])
 
     def test_auto_image_budget_follows_the_reader_device(self):
@@ -45,11 +46,12 @@ class VisionConfig(unittest.TestCase):
                 self.assertEqual(json.loads(result.stdout)["vision"]["max_tokens"], expected)
 
     def test_gpu_keeps_physical_reader_assignment_separate_from_text_pair(self):
-        cfg = json.loads(self.render(VISION_MODE="gpu", VISION_CUDA_DEVICE="3").stdout)
+        cfg = json.loads(self.render(VISION_MODE="gpu", VISION_CUDA_DEVICE="3", VISION_VRAM_RESERVE_MIB="700").stdout)
         self.assertEqual(cfg["gpu"], [2, 3])
         self.assertEqual(cfg["vision"]["cuda_device"], 3)
         self.assertFalse(cfg["vision"]["elastic"], "layer-split caches cannot lend VRAM dynamically")
         self.assertEqual(cfg["vision"]["cpu_exe"], cfg["vision"]["exe"])
+        self.assertEqual(cfg["args"].count("--vram-reserve-mib"), 1)
         self.assertEqual(cfg["args"][cfg["args"].index("--vram-reserve-mib") + 1], "700")
 
     def test_rejects_unbounded_or_invalid_vision_limits(self):

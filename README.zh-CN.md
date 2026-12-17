@@ -230,7 +230,7 @@ bash routes/qwen3.8fn-sm75-1gpu/serve.sh --gpu 0 --port 3894
 
 1. **内置默认值：** 自动选用仓库内 `.venv/bin/python`、`runtime/packs/orca-q4_k_m`、`runtime/dflash2/…selq4.pack`、`runtime/routes/<route>/`、同级 `../models`、`../strata-kv-caches`、`HOST=127.0.0.1`、`PORT=3893`、`CPU_NUMA_POLICY=auto`、`VISION_MODE=off`，以及该路线的 `default_profile` 与 `default_gpu_devices`。
 2. **各路线 `routes/<route>/config.env`**（可选，Git 忽略）：复制 `routes/<route>/config.env.example` 后按需修改 `GPU_DEVICES`、`PORT`、`HOST`、`VISION_MODE`、`SERVED_NAME`、`PERSISTENT_CACHE_DIR` 或 `STRATA_HOST_CORE` / `REPLICA_HOST_CORES`。
-3. **环境变量与命令行参数**（`--profile`、`--gpu`、`--port`、`--host`、`--vision`）始终优先级最高。显式指定 `CONFIG_FILE=/path/to/file.env` 时仅加载该文件，便于隔离实验。
+3. **环境变量与命令行参数**（`--profile`、`--gpu`、`--port`、`--host`、`--vision`、`--max-context`、`--vram-reserve-mib`）始终优先级最高。显式指定 `CONFIG_FILE=/path/to/file.env` 时仅加载该文件，便于隔离实验。
 
 共享 pack 与草稿包默认位于仓库根目录 `runtime/`；各路线的解析配置、日志和 NUMA 租约默认隔离在 `runtime/routes/<route>/` 下（除非显式设置 `RUNTIME_DIR`）。
 
@@ -240,6 +240,8 @@ bash routes/qwen3.8fn-sm75-1gpu/serve.sh --gpu 0 --port 3894
 | `GPU_DEVICES` | 路线 `default_gpu_devices`（`2gpu-tp2` 为 `2,3`，`1gpu` 为 `0`，`dp-*` 路线为 `0,1,2,3` 且自动按卡数扩展副本数）；**请改为你的物理 GPU 编号** |
 | `HOST` / `PORT` | `127.0.0.1` / `3893` |
 | `SERVED_NAME` | `orcarouter-qwen3.8-flash-next-q4-k-m`（`flash_next`）/ `qwen4-35b-a3b-q8-0`（`q4_lite`） |
+| `MAX_CONTEXT` | `262144`（默认 256K；256 的倍数，`flash_next` 范围 `4096..262144`，`q4_lite` 范围 `4096..1048576`；可用 `--max-context` 覆盖） |
+| `VRAM_RESERVE_MIB` / `GPU_PREFLIGHT` | `auto` / `auto`：独享空闲 GPU（`≤64 MiB` 且 0 进程）→ `256 MiB`；轻度桌面进程 → `700 MiB`；超过 `1536 MiB`（`GPU_BUSY_ABORT_MIB`）→ 启动前中止。可显式指定 `≥100` 整数或 `GPU_PREFLIGHT=off` |
 | `MODEL_ROOT` | 同级 `../models`；`TARGET_MODEL`、`PLE_GGUF` 与 `MMPROJ` 可单独覆盖 |
 | `PACK_DIR` / `DRAFT_PACK` / `MTP_DIR` | 按几何自动指向 `runtime/packs/`、`runtime/dflash2/` 与 `runtime/mtp/` 下的默认路径 |
 | `PYTHON_BIN` | 自动检测仓库内 `.venv/bin/python`，不存在时回退 `python3` |
@@ -259,6 +261,16 @@ bash routes/qwen3.8fn-sm75-1gpu/serve.sh --gpu 0 --port 3894
 - 构建、算子、模型、KV、上下文或 rank/层布局变化会隔离命名空间。
 - `"cache_prompt": false` 跳过复用和保存；`"strata_checkpoint": false` 仅复用不保存。带图像请求跳过磁盘层（重复图像仍复用进程内缓存）。
 - 复用应通过响应中的原生计数（`prompt_tokens_details.cached_tokens`）验证，而非仅看文件生成。
+
+### 启动前 GPU 占用检查与自适应显存预留
+
+默认启用 `VRAM_RESERVE_MIB=auto` 与 `GPU_PREFLIGHT=auto`（覆盖全部路线），启动前会通过 `nvidia-smi`（显存占用及 `pmon` 计算/图形进程）检查 `GPU_DEVICES`（以及 GPU 视觉模式下的 `VISION_CUDA_DEVICE`）中的每张目标显卡：
+
+- **独享空闲显卡**（`0` 个外部进程且占用 `≤64 MiB`）：自动设为 `--vram-reserve-mib 256`（实测无头安全下限——TP2 副卡在 CUDA Graph 捕获与预填充阶段会比预留值多占约 40 MiB，设为 `256 MiB` 既可比默认 700 MiB 回收每卡 444 MiB，又稳定保留 ~215+ MiB 真实余量）。
+- **轻度桌面/图形占用**（占用 `>64 MiB` 或存在 Xorg/GNOME 等进程且 `≤1536 MiB`）：保持 `--vram-reserve-mib 700` 以防桌面合成器突增显存引发异常。
+- **重度占用显卡**（超过 `1536 MiB`，可通过 `GPU_BUSY_ABORT_MIB` 调整）：在加载权重前直接报错中止并列出占用 GPU 及进程信息；如需跳过请设 `GPU_PREFLIGHT=off`。
+
+上下文长度默认保持 **`262144`（256K）**，可通过 `MAX_CONTEXT` 按需调整（受各模型原生 GGUF `context_length` 校验保护：Flash-Next 最高 `262144`，Qwen4-35B-A3B 最高 `1048576`）。磁盘持久前缀缓存会自动按上下文长度隔离命名空间。
 
 ### 图像输入
 

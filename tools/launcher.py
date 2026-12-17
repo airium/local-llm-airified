@@ -34,6 +34,8 @@ def build_serve_command(
     gpu: str | None = None,
     port: str | None = None,
     host: str | None = None,
+    max_context: str | None = None,
+    vram_reserve_mib: str | None = None,
     print_config: bool = False,
     extra_args: list[str] | None = None,
 ) -> list[str]:
@@ -49,6 +51,10 @@ def build_serve_command(
         cmd.extend(["--port", str(port)])
     if host:
         cmd.extend(["--host", host])
+    if max_context:
+        cmd.extend(["--max-context", str(max_context)])
+    if vram_reserve_mib:
+        cmd.extend(["--vram-reserve-mib", str(vram_reserve_mib)])
     if print_config:
         cmd.append("--print-config")
     if extra_args:
@@ -434,6 +440,8 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     parser.add_argument("--gpu", help="Override GPU_DEVICES (comma-separated physical GPU indices).")
     parser.add_argument("--port", help="Override HTTP listen port.")
     parser.add_argument("--host", help="Override HTTP listen address.")
+    parser.add_argument("--max-context", help="Override MAX_CONTEXT token limit.")
+    parser.add_argument("--vram-reserve-mib", help="Override VRAM_RESERVE_MIB (auto or integer >= 100).")
     parser.add_argument("--print-config", action="store_true", help="Print resolved Strata JSON without starting.")
     parser.add_argument("--build", action="store_true", help="Build the shared SM75 Strata engine (build.sh).")
     parser.add_argument("--build-vision", action="store_true", help="Build the shared vision reader (build-vision.sh).")
@@ -479,7 +487,18 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
 
     # Non-interactive direct route dispatch whenever --route or launch flags are supplied.
     direct_requested = any(
-        [args.route, args.profile, args.vision, args.gpu, args.port, args.host, args.print_config, extra]
+        [
+            args.route,
+            args.profile,
+            args.vision,
+            args.gpu,
+            args.port,
+            args.host,
+            args.max_context,
+            args.vram_reserve_mib,
+            args.print_config,
+            extra,
+        ]
     )
     if direct_requested:
         try:
@@ -494,6 +513,8 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
             gpu=args.gpu,
             port=args.port,
             host=args.host,
+            max_context=args.max_context,
+            vram_reserve_mib=args.vram_reserve_mib,
             print_config=args.print_config,
             extra_args=extra,
         )

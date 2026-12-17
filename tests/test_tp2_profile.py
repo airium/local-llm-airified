@@ -21,7 +21,7 @@ class Tp2Profile(unittest.TestCase):
         (self.root / "tools").mkdir()
         (self.root / "source/terminal/serve").mkdir(parents=True)
         (self.root / "source/terminal/serve/server.py").write_text("")
-        for name in ["render_config.py", "source_config.py"]:
+        for name in ["render_config.py", "source_config.py", "gpu_preflight.py"]:
             shutil.copy2(ROOT / "tools" / name, self.root / "tools" / name)
         shutil.copytree(ROOT / "routes/qwen3.8fn-sm75-2gpu-tp2/profiles", self.root / "profiles")
         shutil.copytree(ROOT / "presets", self.root / "presets")

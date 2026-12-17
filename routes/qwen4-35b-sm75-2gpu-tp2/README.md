@@ -71,6 +71,20 @@ costs more than the split head saves.
 - **Practical host RAM budget:** **64 GiB** minimum (128 GiB recommended with persistent caches and
   OS page cache). Ordinary 11 GiB 2080 Ti cards cannot fit this route.
 
+### Choosing `MAX_CONTEXT` (measured VRAM & residency turning points)
+
+Qwen4-35B-A3B natively supports up to `1,048,576` tokens (`qwen4exp.context_length`), while this
+route keeps **`262,144` (256K)** as the default. Override via `MAX_CONTEXT` in `config.env` or
+`--max-context <N>` on the CLI. Measured INT8 KV turning points on 2× 2080 Ti 22 GiB (`--tp 2`):
+
+| `MAX_CONTEXT` | Reserve | Expert Slots (GPU 0 + GPU 1) | 100% Resident / Zero-Doorbell? | Notes |
+| --- | ---: | --- | :---: | --- |
+| **`262144` (256K, default)** | `auto` (`256` / `700`) | **`5,120 + 5,120 = 10,240`** | **Yes** (`imbalance 0`) | Best headroom; stays 100% resident even with 4096-tok `VISION_MODE=gpu` (place `VISION_CUDA_DEVICE` on Rank 1 at `256–300 MiB` reserve for `5,120+5,120` `imbalance 0`) |
+| **`327680` (320K)** | `700` (desktop) or `256` | **`5,120 + 5,120 = 10,240`** | **Yes** (`imbalance 0`) | Max symmetric 100%-resident context even at `700 MiB` reserve (`734 / 1,298 MiB` free during >16K prefill) |
+| `360448` (352K) | `700` | `5,053 + 5,187 = 10,240` | **Yes** (`imbalance 12`) | Exact 100%-resident ceiling at `700 MiB` reserve (`368K` drops 1 expert) |
+| **`393216` (384K)** | `auto` (`256`) | **`5,120 + 5,120 = 10,240`** | **Yes** (`imbalance 0`) | Max 100%-resident zero-doorbell context on dedicated GPUs (`306 / 870 MiB` free during >16K prefill, CPU/off vision; `5,111+5,129` at `300 MiB`); GPU vision drops 264 cold experts (`9,976/10,240`) without OOM |
+| `524288` (512K) | `700` / `256` | `9,636–9,850 / 10,240` | **No** | Boots and runs cleanly, but evicts cold experts to RAM and disables the zero-doorbell graph |
+
 ## Quick start
 
 Complete the [shared setup and Qwen4-35B-A3B preparation](../../README.md#setup) once from the

@@ -220,6 +220,8 @@ def effective_route_defaults(root: Path, route: dict) -> dict[str, str]:
         "PORT": route_env.get("PORT") or "3893",
         "VISION_MODE": route_env.get("VISION_MODE") or "off",
         "SERVED_NAME": route_env.get("SERVED_NAME") or default_served,
+        "MAX_CONTEXT": route_env.get("MAX_CONTEXT") or str(route["profiles"][0]["data"].get("context", 262144)),
+        "VRAM_RESERVE_MIB": route_env.get("VRAM_RESERVE_MIB") or "auto",
     }
 
 

@@ -279,9 +279,9 @@ routes cleanly with zero cross-route interference:
 2. **Per-route `routes/<route>/config.env`** (optional, ignored by Git): copy
    `routes/<route>/config.env.example` and customize `GPU_DEVICES`, `PORT`, `HOST`, `VISION_MODE`,
    `SERVED_NAME`, `PERSISTENT_CACHE_DIR`, or `STRATA_HOST_CORE` / `REPLICA_HOST_CORES`.
-3. **Environment variables and CLI flags** (`--profile`, `--gpu`, `--port`, `--host`, `--vision`)
-   always win. Setting `CONFIG_FILE=/path/to/file.env` loads only that file for isolated
-   experiments.
+3. **Environment variables and CLI flags** (`--profile`, `--gpu`, `--port`, `--host`, `--vision`,
+   `--max-context`, `--vram-reserve-mib`) always win. Setting `CONFIG_FILE=/path/to/file.env` loads
+   only that file for isolated experiments.
 
 Shared packs and drafters default to repo-root `runtime/`; per-route resolved configs, engine logs,
 and NUMA lease records default to `runtime/routes/<route>/` unless `RUNTIME_DIR` is overridden.
@@ -292,6 +292,8 @@ and NUMA lease records default to `runtime/routes/<route>/` unless `RUNTIME_DIR`
 | `GPU_DEVICES` | Route's `default_gpu_devices` (`2,3` for `2gpu-tp2`, `0` for `1gpu`, `0,1,2,3` for `dp-*` routes, auto-scaling replicas to GPU count); **set to your physical GPUs** |
 | `HOST` / `PORT` | `127.0.0.1` / `3893` |
 | `SERVED_NAME` | `orcarouter-qwen3.8-flash-next-q4-k-m` (`flash_next`) / `qwen4-35b-a3b-q8-0` (`q4_lite`) |
+| `MAX_CONTEXT` | `262144` (256K default; multiple of 256, `4096..262144` on `flash_next`, `4096..1048576` on `q4_lite`; `--max-context` overrides per launch) |
+| `VRAM_RESERVE_MIB` / `GPU_PREFLIGHT` | `auto` / `auto`: dedicated idle GPU (`≤64 MiB`, 0 procs) → `256 MiB`; light desktop shell → `700 MiB`; `>1536 MiB` (`GPU_BUSY_ABORT_MIB`) → abort pre-start. Set an explicit integer `≥100` or `GPU_PREFLIGHT=off` to override |
 | `MODEL_ROOT` | Sibling `../models`; `TARGET_MODEL`, `PLE_GGUF`, and `MMPROJ` override individual files |
 | `PACK_DIR` / `DRAFT_PACK` / `MTP_DIR` | Geometry-specific defaults under `runtime/packs/`, `runtime/dflash2/`, and `runtime/mtp/` |
 | `PYTHON_BIN` | Auto-selects repo-local `.venv/bin/python` when present, else `python3` |
@@ -315,6 +317,25 @@ prefilled. Checkpoints every 16K tokens allow branched follow-ups to resume at a
 - `"cache_prompt": false` bypasses reuse and saving; `"strata_checkpoint": false` reuses without
   saving. Image-bearing requests skip the disk tier (repeated images reuse the in-process cache).
 - Confirm reuse via native counters (`prompt_tokens_details.cached_tokens`), not file creation alone.
+
+### Pre-start GPU occupancy check & adaptive VRAM reserve
+
+With `VRAM_RESERVE_MIB=auto` and `GPU_PREFLIGHT=auto` (default on all routes), launch preflight
+inspects every target GPU in `GPU_DEVICES` (plus `VISION_CUDA_DEVICE` in GPU vision mode) via
+`nvidia-smi` (`memory.used` and `pmon` compute/graphics processes):
+
+- **Dedicated idle GPU** (`0` foreign processes and `≤64 MiB` used): sets `--vram-reserve-mib 256`
+  (the verified headless floor — GPU 1 runs ~40 MiB below reserve during graph capture/prefill, so
+  `256 MiB` leaves ~215+ MiB genuine headroom while reclaiming 444 MiB/GPU vs. Strata's 700 MiB default).
+- **Light desktop/shell use** (`>64 MiB` or graphics/compositor processes like Xorg/GNOME up to
+  `1536 MiB`): keeps `--vram-reserve-mib 700` so desktop bursts stay safe.
+- **Heavily occupied GPU** (`>1536 MiB`, configurable via `GPU_BUSY_ABORT_MIB`): refuses to start
+  before loading weights, listing the busy GPU and offending PIDs/process names. Pass
+  `GPU_PREFLIGHT=off` to bypass.
+
+Context length stays **`262144` (256K)** by default and can be tuned per route via `MAX_CONTEXT`
+(validated against each model's native GGUF `context_length`: `262144` for Flash-Next, `1048576`
+for Qwen4-35B-A3B). Persistent-prefix disk caches automatically isolate namespaces by context length.
 
 ### Image input
 

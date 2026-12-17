@@ -6,9 +6,15 @@ import os
 from pathlib import Path
 import sys
 from source_config import load_manifest, source_dir, terminal_dir
+try:
+    import gpu_preflight
+except ImportError:
+    gpu_preflight = None
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ROUTE = "qwen3.8fn-sm75-2gpu-tp2"
+MIN_CONTEXT = 4096
+MODEL_MAX_CONTEXT = {"flash_next": 262144, "q4_lite": 1048576}
 _, selected_manifest = load_manifest()
 SOURCE = terminal_dir(source_dir(selected_manifest))
 
@@ -163,11 +169,28 @@ if not isinstance(native_dense_gguf, bool):
     raise SystemExit("profile native_dense_gguf must be a boolean")
 if native_dense_gguf:
     args.extend(["--native-dense-gguf", first])
+max_allowed_context = MODEL_MAX_CONTEXT[geometry]
+context_raw = os.environ.get("MAX_CONTEXT", "").strip()
+if context_raw:
+    try:
+        context_len = int(context_raw)
+    except ValueError:
+        raise SystemExit(
+            f"MAX_CONTEXT must be an integer in [{MIN_CONTEXT}, {max_allowed_context}] (got {context_raw!r})"
+        ) from None
+else:
+    context_len = int(profile["context"])
+if context_len < MIN_CONTEXT or context_len > max_allowed_context:
+    raise SystemExit(
+        f"MAX_CONTEXT must be between {MIN_CONTEXT} and {max_allowed_context} for geometry {geometry!r} (got {context_len})"
+    )
+if context_len % 256 != 0:
+    raise SystemExit(f"MAX_CONTEXT must be a multiple of 256 (got {context_len})")
 args.extend([
     "--ple-gguf", ple_gguf,
     "--expert-profile", default_profile_bin, "--expert-cache", "auto",
     "--prefill", str(profile["prefill"]), "--spec", str(profile["spec"]),
-    "--spec-min-p", str(profile["spec_min_p"]), "--max-context", str(profile["context"]),
+    "--spec-min-p", str(profile["spec_min_p"]), "--max-context", str(context_len),
     "--kv", profile["kv"], "--prompt-cache", str(profile["prompt_cache"]),
     "--prompt-cache-every", str(profile.get("prompt_cache_every", 0)), "--conversation-cache-mib", "0",
 ])
@@ -333,9 +356,48 @@ if vision_mode != "off":
     if vision_mode == "gpu":
         cfg["vision"]["cuda_device"] = integer("VISION_CUDA_DEVICE", cfg["gpu"][0], minimum=0)
         cfg["vision"]["cpu_exe"] = vision_bin
-        reserve = integer("VISION_VRAM_RESERVE_MIB", 700)
-        args.extend(["--vram-reserve-mib", str(reserve)])
+preflight_mode = os.environ.get("GPU_PREFLIGHT", "auto").strip().lower() or "auto"
+reserve_raw = os.environ.get("VRAM_RESERVE_MIB", "").strip()
+if not reserve_raw and vision_mode == "gpu" and os.environ.get("VISION_VRAM_RESERVE_MIB", "").strip():
+    reserve_raw = os.environ["VISION_VRAM_RESERVE_MIB"].strip()
+if not reserve_raw:
+    reserve_raw = "auto"
+busy_abort_mib = integer("GPU_BUSY_ABORT_MIB", 1536, minimum=64)
+target_gpus = list(gpu_list)
+if vision_mode == "gpu" and cfg["vision"]["cuda_device"] not in target_gpus:
+    target_gpus.append(cfg["vision"]["cuda_device"])
+if gpu_preflight is not None:
+    try:
+        gpu_report = gpu_preflight.evaluate(
+            target_gpus,
+            preflight_mode=preflight_mode,
+            reserve_spec=reserve_raw,
+            busy_abort_mib=busy_abort_mib,
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+else:
+    if reserve_raw.lower() == "auto":
+        fallback_mib = 700
+    else:
+        fallback_mib = integer("VRAM_RESERVE_MIB", 700, minimum=100)
+    gpu_report = {
+        "mode": preflight_mode,
+        "reserve_spec": reserve_raw.lower(),
+        "reserve_mib": fallback_mib,
+        "busy_abort_mib": busy_abort_mib,
+        "tier": "unavailable",
+        "blocked": False,
+        "reason": f"gpu_preflight helper absent; using --vram-reserve-mib {fallback_mib}",
+        "gpus": {},
+    }
+cfg["gpu_preflight"] = gpu_report
+args.extend(["--vram-reserve-mib", str(gpu_report["reserve_mib"])])
 if "--check" in sys.argv:
+    if gpu_report.get("blocked"):
+        raise SystemExit(gpu_report["reason"])
+    if gpu_report.get("tier") == "shared":
+        print(f"[strata-airified] {gpu_report['reason']}", file=sys.stderr)
     req_paths = [engine, first, ple_gguf, pack, cfg["tokenizer"], *env["LD_LIBRARY_PATH"].split(os.pathsep), str(SOURCE / "serve/server.py")]
     if drafter in ("dflash2", "auto"):
         req_paths.append(draft)
