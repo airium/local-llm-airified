@@ -19,14 +19,16 @@ class Tp2Profile(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / "tools").mkdir()
+        (self.root / "engines/strata").mkdir(parents=True)
         (self.root / "source/terminal/serve").mkdir(parents=True)
         (self.root / "source/terminal/serve/server.py").write_text("")
-        for name in ["render_config.py", "source_config.py", "gpu_preflight.py"]:
+        for name in ["source_config.py", "gpu_preflight.py"]:
             shutil.copy2(ROOT / "tools" / name, self.root / "tools" / name)
-        shutil.copytree(ROOT / "routes/qwen3.8fn-sm75-2gpu-tp2/profiles", self.root / "profiles")
-        shutil.copytree(ROOT / "presets", self.root / "presets")
-        manifest = self.root / "upstream.json"
-        manifest.write_text(json.dumps({"revision": "fixture", "path": str(self.root / "source")}))
+        shutil.copy2(ROOT / "engines/strata/render_config.py", self.root / "engines/strata/render_config.py")
+        shutil.copytree(ROOT / "routes/qwen3.8fn-sm75-2gpu-tp2-strata/profiles", self.root / "profiles")
+        shutil.copytree(ROOT / "engines/strata/presets", self.root / "engines/strata/presets")
+        manifest = self.root / "engines/strata/upstream.json"
+        manifest.write_text(json.dumps({"engine": "strata", "revision": "fixture", "path": str(self.root / "source")}))
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("STRATA_", "GGML_", "LLAMA_", "VISION_"))}
         self.env.update(
             UPSTREAM_MANIFEST=str(manifest),
@@ -57,7 +59,7 @@ class Tp2Profile(unittest.TestCase):
         else:
             env.pop("PROFILE", None)
         return subprocess.run(
-            [sys.executable, str(self.root / "tools/render_config.py")],
+            [sys.executable, str(self.root / "engines/strata/render_config.py")],
             env=env,
             text=True,
             capture_output=True,

@@ -1,0 +1,15 @@
+{
+  "id": "qwen3.8fn-sm75-dp-1gpu-strata",
+  "engine": "strata",
+  "order": 30,
+  "title": "Qwen3.8-Flash-Next · N× 2080 Ti DP=N (Max Concurrency)",
+  "model": "OrcaRouter Qwen3.8-Flash-Next-Uncensored Q4_K_M (262K INT8 KV, DFlash2)",
+  "hardware": "2+ RTX 2080 Ti 22 GiB (SM75), PCIe 3.0 x16, >=128 GiB RAM (no NVLink required)",
+  "gpus": "2+",
+  "min_gpus": 2,
+  "gpu_step": 1,
+  "concurrency": "N req (DP=N)",
+  "default_gpu_devices": "0,1,2,3",
+  "default_profile": "q4km-int8kv-256k-dflash2-sm75-dp-1gpu-32k-hcnative-shared",
+  "summary": "N concurrent 1-GPU streams via --gpu (DP=2/3/4/...) in ~104-112 GiB RAM (NUMA4 shared arena + --kv-grow): up to 7171 PP / 310 TG agg on 4 GPUs."
+}

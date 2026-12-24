@@ -26,12 +26,12 @@ class WorktreeLaunch(unittest.TestCase):
             env = {key: value for key, value in os.environ.items()
                    if not key.startswith(("STRATA_", "VISION_"))}
             env.update(CONFIG_FILE="/dev/null", PYTHON_BIN=sys.executable,
-                       UPSTREAM_MANIFEST=str(ROOT / "upstream.json"), STRATA_SOURCE_DIR=str(source),
+                       UPSTREAM_MANIFEST=str(ROOT / "engines/strata/upstream.json"), STRATA_SOURCE_DIR=str(source),
                        RUNTIME_DIR=str(folder / "runtime"), SERVER_BIN=str(folder / "native"),
                        TARGET_MODEL=str(folder / "target.gguf"), PACK_DIR=str(folder / "pack"),
                        DRAFT_PACK=str(folder / "draft.pack"), ENGINE_LIBRARY_PATH=str(folder), VISION_MODE="off")
             done = subprocess.run(
-                ["bash", str(ROOT / "routes/qwen3.8fn-sm75-2gpu-tp2/serve.sh")],
+                ["bash", str(ROOT / "routes/qwen3.8fn-sm75-2gpu-tp2-strata/serve.sh")],
                 env=env, capture_output=True, text=True,
             )
             self.assertEqual(done.returncode, 0, done.stderr)

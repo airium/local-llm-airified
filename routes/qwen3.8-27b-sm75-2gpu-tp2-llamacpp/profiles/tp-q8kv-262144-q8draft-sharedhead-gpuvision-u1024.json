@@ -1,0 +1,9 @@
+{
+  "extends": "engines/llama-cpp/presets/qwen3.8-27b-q8-sm75-base.json",
+  "ubatch": 1024,
+  "batch": 2048,
+  "draft_ubatch": 64,
+  "draft_quant": "Q8_0",
+  "draft_tokens": 3,
+  "persistent_cache": true
+}

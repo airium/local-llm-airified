@@ -90,6 +90,41 @@ class PatchWorkflow(unittest.TestCase):
                 self.assertNotEqual(subprocess.run(check,env=trial_env,capture_output=True).returncode,0)
                 self.assertEqual((worktree/"engine.txt").read_text(),"isolated experiment\n")
 
+    def test_multi_engine_manifest_resolution(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "tools").mkdir()
+            for tool in ["apply_patches.py", "record_patch.py", "source_config.py"]:
+                shutil.copy2(TOOLS / tool, root / "tools" / tool)
+            for eng, vdir in (("strata", "vendor/strata"), ("llama-cpp", "vendor/llama.cpp")):
+                src = root / vdir
+                src.mkdir(parents=True)
+                subprocess.check_output(["git", "-C", str(src), "init", "-q"])
+                subprocess.check_output(["git", "-C", str(src), "config", "user.name", "Test"])
+                subprocess.check_output(["git", "-C", str(src), "config", "user.email", "t@example.invalid"])
+                subprocess.check_output(["git", "-C", str(src), "config", "commit.gpgsign", "false"])
+                (src / "f.txt").write_text(f"{eng}-base\n")
+                subprocess.check_output(["git", "-C", str(src), "add", "."])
+                subprocess.check_output(["git", "-C", str(src), "commit", "-qm", "init"])
+                rev = subprocess.check_output(["git", "-C", str(src), "rev-parse", "HEAD"], text=True).strip()
+                (root / "engines" / eng / "patches").mkdir(parents=True)
+                (root / "engines" / eng / "upstream.json").write_text(
+                    json.dumps({"engine": eng, "path": vdir, "revision": rev, "patches": []})
+                )
+                (src / "f.txt").write_text(f"{eng}-patched\n")
+                subprocess.run(
+                    [sys.executable, str(root / "tools/record_patch.py"), "--engine", eng, f"{eng}.patch", "f.txt"],
+                    check=True,
+                    capture_output=True,
+                )
+            res = subprocess.run(
+                [sys.executable, str(root / "tools/apply_patches.py"), "--engine", "all", "--check"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("[strata]", res.stdout)
+            self.assertIn("[llama-cpp]", res.stdout)
 
 
 if __name__ == "__main__":

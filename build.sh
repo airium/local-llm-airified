@@ -1,86 +1,133 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-CUDA_TOOLKIT=${CUDA_TOOLKIT:-/usr/local/cuda-13.4}
-BUILD_JOBS=${BUILD_JOBS:-16}
-# Extra engine CMake options, whitespace-separated (e.g. CMAKE_EXTRA_ARGS="-DSTRATA_KEEP_SYMBOLS=ON"); empty by default.
-read -r -a cmake_extra <<< "${CMAKE_EXTRA_ARGS:-}"
-export UPSTREAM_MANIFEST=${UPSTREAM_MANIFEST:-"${ROOT}/upstream.json"}
-GEOMETRY=${STRATA_GEOMETRY:-flash_next}
-CUSTOM_BUILD_DIR=${BUILD_DIR:-}
-configure_extra=()
-build_extra=()
+
+ENGINE=""
+ROUTE=""
+GEOMETRY=""
+BUILD_VISION=0
+VISION_ONLY=0
+REBUILD=0
+
 while (($#)); do
   case "$1" in
-    --rebuild) configure_extra=(--fresh); build_extra=(--clean-first); shift ;;
+    --engine)
+      [[ $# -ge 2 && "$2" != -* ]] || { echo "build.sh: --engine needs strata, llama-cpp or all" >&2; exit 2; }
+      ENGINE=$2; shift 2 ;;
+    --engine=*) ENGINE=${1#--engine=}; shift ;;
+    --route)
+      [[ $# -ge 2 && "$2" != -* ]] || { echo "build.sh: --route needs a route ID" >&2; exit 2; }
+      ROUTE=$2; shift 2 ;;
+    --route=*) ROUTE=${1#--route=}; shift ;;
     --geometry)
       [[ $# -ge 2 && "$2" != -* ]] || { echo "build.sh: --geometry needs flash_next, q4_lite or all" >&2; exit 2; }
       GEOMETRY=$2; shift 2 ;;
     --geometry=*) GEOMETRY=${1#--geometry=}; shift ;;
+    --vision) BUILD_VISION=1; shift ;;
+    --vision-only) VISION_ONLY=1; shift ;;
+    --rebuild) REBUILD=1; shift ;;
     -h|--help)
-      printf 'Usage: bash build.sh [--geometry flash_next|q4_lite|all] [--rebuild]\nBuild the pinned SM75 engine(s).\n'
+      cat <<'EOF'
+Usage: bash build.sh [OPTIONS]
+
+Build pinned SM75 engine(s) for Local LLM Airified.
+
+Options:
+  --route <id>                        Build the exact engine/geometry required by a route
+  --engine strata|llama-cpp|all       Select engine(s) to build (default: all present in vendor/)
+  --geometry flash_next|q4_lite|all   Strata model geometry (implies --engine strata if --engine unset)
+  --vision                            Also build Strata's standalone vision reader (strata-vision)
+  --vision-only                       Build only Strata's standalone vision reader
+  --rebuild                           Reset CMake configuration and rebuild targets from scratch
+EOF
       exit 0 ;;
-    *) printf 'Unknown argument: %s\n' "$1" >&2; exit 2 ;;
+    *) printf 'Unknown argument: %s (see --help)\n' "$1" >&2; exit 2 ;;
   esac
 done
 
-case "$GEOMETRY" in
-  flash_next) geometries=(flash_next) ;;
-  q4_lite)    geometries=(q4_lite) ;;
-  all)        geometries=(flash_next q4_lite) ;;
-  *) printf 'build.sh: --geometry must be flash_next, q4_lite or all (got %s)\n' "$GEOMETRY" >&2; exit 2 ;;
-esac
-
-if [[ -n "$CUSTOM_BUILD_DIR" && ${#geometries[@]} -gt 1 ]]; then
-  printf 'build.sh: BUILD_DIR cannot be combined with --geometry all\n' >&2
+if [[ -n "$ROUTE" && -n "$ENGINE" ]]; then
+  echo "build.sh: cannot combine --route with --engine" >&2
   exit 2
 fi
 
-python3 "${ROOT}/tools/apply_patches.py"
-SOURCE=$(python3 "${ROOT}/tools/source_config.py" --engine)
+PYTHON_BIN=${PYTHON_BIN:-python3}
+if [[ "$PYTHON_BIN" == "python3" && -x "${ROOT}/.venv/bin/python" ]]; then
+  PYTHON_BIN="${ROOT}/.venv/bin/python"
+fi
 
-build_one() {
-  local geom=$1
-  local bdir
-  if [[ -n "$CUSTOM_BUILD_DIR" ]]; then
-    bdir=$CUSTOM_BUILD_DIR
-  elif [[ "$geom" == "flash_next" ]]; then
-    bdir="${ROOT}/build/sm75"
+if [[ -n "$ROUTE" ]]; then
+  read -r ROUTE_ENGINE ROUTE_GEOMETRY ROUTE_MANIFEST < <("$PYTHON_BIN" - "$ROOT" "$ROUTE" <<'PY'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root / "tools"))
+from route_registry import resolve_route
+try:
+    r = resolve_route(root, sys.argv[2])
+except KeyError as exc:
+    raise SystemExit(str(exc))
+print(r["engine"], r.get("geometry", ""), r.get("custom_manifest") or "-")
+PY
+)
+  ENGINE="$ROUTE_ENGINE"
+  if [[ "$ENGINE" == "strata" && -z "$GEOMETRY" ]]; then
+    GEOMETRY="$ROUTE_GEOMETRY"
+  fi
+  if [[ "$ROUTE_MANIFEST" != "-" && -z "${UPSTREAM_MANIFEST:-}" ]]; then
+    export UPSTREAM_MANIFEST="$ROUTE_MANIFEST"
+  fi
+fi
+
+if [[ -z "$ENGINE" ]]; then
+  if [[ -n "$GEOMETRY" || "$BUILD_VISION" == 1 || "$VISION_ONLY" == 1 ]]; then
+    ENGINE="strata"
   else
-    bdir="${ROOT}/build/sm75-${geom//_/}"
+    ENGINE="all"
   fi
-  [[ "$bdir" == /* ]] || bdir="${ROOT}/${bdir}"
-  local cfg_extra=("${configure_extra[@]}")
-  local geometry_extra=()
-  if [[ -f "${SOURCE}/cmake/strata_geometry.cmake" ]]; then
-    geometry_extra=(-DSTRATA_GEOMETRY="${geom}")
-  fi
-  mkdir -p "$bdir"
-  bdir=$(cd -- "$bdir" && pwd -P)
-  if [[ -f "${bdir}/CMakeCache.txt" ]]; then
-    local cached_source= cached_build= cached_geom=
-    while IFS='=' read -r key value; do
-      case "$key" in
-        CMAKE_HOME_DIRECTORY:INTERNAL) cached_source=$value ;;
-        CMAKE_CACHEFILE_DIR:INTERNAL) cached_build=$value ;;
-        STRATA_GEOMETRY:STRING) cached_geom=$value ;;
-      esac
-    done < "${bdir}/CMakeCache.txt"
-    if [[ "$cached_source" != "$SOURCE" || "$cached_build" != "$bdir" || ( -n "$cached_geom" && "$cached_geom" != "$geom" ) ]]; then
-      printf 'Moved checkout/build or geometry change detected (%s); refreshing CMake configuration.\n' "$geom"
-      cfg_extra=(--fresh)
-    fi
-  fi
-  cmake "${cfg_extra[@]}" "${geometry_extra[@]}" -S "$SOURCE" -B "$bdir" -G Ninja \
-    -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON \
-    -DCMAKE_CUDA_COMPILER="${CUDA_TOOLKIT}/bin/nvcc" -DCUDAToolkit_ROOT="$CUDA_TOOLKIT" \
-    -DCMAKE_CUDA_ARCHITECTURES=75-real -DSTRATA_PORTABLE=ON \
-    -DSTRATA_BUILD_TESTS=ON -DSTRATA_BUILD_CONVERSATION_TESTS=ON -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_Q6K_EXPERTS=ON \
-    "${cmake_extra[@]}"
-  cmake --build "$bdir" "${build_extra[@]}" --parallel "$BUILD_JOBS" --target strata
-  python3 "${ROOT}/tools/build_manifest.py" --build-dir "$bdir"
+fi
+
+run_strata() {
+  local args=()
+  [[ -z "$GEOMETRY" ]] || args+=(--geometry "$GEOMETRY")
+  [[ "$BUILD_VISION" == 0 ]] || args+=(--vision)
+  [[ "$VISION_ONLY" == 0 ]] || args+=(--vision-only)
+  [[ "$REBUILD" == 0 ]] || args+=(--rebuild)
+  bash "${ROOT}/engines/strata/build.sh" ${args[@]+"${args[@]}"}
 }
 
-for g in "${geometries[@]}"; do
-  build_one "$g"
-done
+run_llama_cpp() {
+  local args=()
+  [[ "$REBUILD" == 0 ]] || args+=(--rebuild)
+  bash "${ROOT}/engines/llama-cpp/build.sh" ${args[@]+"${args[@]}"}
+}
+
+case "$ENGINE" in
+  strata)
+    run_strata
+    ;;
+  llama-cpp)
+    run_llama_cpp
+    ;;
+  all)
+    built_any=0
+    if [[ -d "${ROOT}/vendor/strata" ]]; then
+      built_any=1
+      if [[ -z "$GEOMETRY" ]]; then
+        GEOMETRY="all"
+      fi
+      run_strata
+    fi
+    if [[ -d "${ROOT}/vendor/llama.cpp" ]]; then
+      built_any=1
+      run_llama_cpp
+    fi
+    if [[ "$built_any" == 0 ]]; then
+      echo "build.sh: no vendor checkouts found under vendor/; run python3 tools/setup_sources.py first" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    printf 'build.sh: --engine must be strata, llama-cpp or all (got %s)\n' "$ENGINE" >&2
+    exit 2
+    ;;
+esac

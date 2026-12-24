@@ -149,7 +149,7 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
                         "bash",
                         str(ROOT / "launcher.sh"),
                         "--route",
-                        "qwen4-35b-sm75-2gpu-tp2",
+                        "qwen4-35b-sm75-2gpu-tp2-strata",
                         "--max-context",
                         ctx,
                         "--vram-reserve-mib",
@@ -173,7 +173,7 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
                         "bash",
                         str(ROOT / "launcher.sh"),
                         "--route",
-                        "qwen4-35b-sm75-2gpu-tp2",
+                        "qwen4-35b-sm75-2gpu-tp2-strata",
                         "--max-context",
                         bad_ctx,
                         "--print-config",
@@ -191,7 +191,7 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
                     "bash",
                     str(ROOT / "launcher.sh"),
                     "--route",
-                    "qwen3.8fn-sm75-2gpu-tp2",
+                    "qwen3.8fn-sm75-2gpu-tp2-strata",
                     "--max-context",
                     "131072",
                     "--print-config",
@@ -210,7 +210,7 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
                     "bash",
                     str(ROOT / "launcher.sh"),
                     "--route",
-                    "qwen3.8fn-sm75-2gpu-tp2",
+                    "qwen3.8fn-sm75-2gpu-tp2-strata",
                     "--max-context",
                     "524288",
                     "--print-config",
@@ -235,7 +235,7 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
             base_env = self._clean_env()
             base_env.update(
                 PATH=f"{fake_bin}:{os.environ.get('PATH', '')}",
-                ROUTE_DIR=str(ROOT / "routes/qwen4-35b-sm75-2gpu-tp2"),
+                ROUTE_DIR=str(ROOT / "routes/qwen4-35b-sm75-2gpu-tp2-strata"),
                 RUNTIME_DIR=str(tmp / "rt"),
                 CPU_NUMA_POLICY="off",
                 GPU_DEVICES="2,3",
@@ -254,7 +254,7 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
                 pmon_out="# gpu pid type sm mem enc dec jpg ofa command\n 2 - - - - - - - - -\n 3 - - - - - - - - -",
             )
             r1 = subprocess.run(
-                [sys.executable, str(ROOT / "tools/render_config.py"), "--check"],
+                [sys.executable, str(ROOT / "engines/strata/render_config.py"), "--check"],
                 env=base_env,
                 capture_output=True,
                 text=True,
@@ -271,7 +271,7 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
                 pmon_out="# gpu pid type sm mem enc dec jpg ofa command\n 2 2145 G 0 1 - - - - gnome-shell\n 3 - - - - - - - - -",
             )
             r2 = subprocess.run(
-                [sys.executable, str(ROOT / "tools/render_config.py"), "--check"],
+                [sys.executable, str(ROOT / "engines/strata/render_config.py"), "--check"],
                 env=base_env,
                 capture_output=True,
                 text=True,
@@ -290,7 +290,7 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
                 compute_csv="GPU-2, 8888, /usr/bin/strata, 20100",
             )
             r3_preview = subprocess.run(
-                [sys.executable, str(ROOT / "tools/render_config.py")],
+                [sys.executable, str(ROOT / "engines/strata/render_config.py")],
                 env=base_env,
                 capture_output=True,
                 text=True,
@@ -299,7 +299,7 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
             self.assertTrue(json.loads(r3_preview.stdout)["gpu_preflight"]["blocked"])
 
             r3_check = subprocess.run(
-                [sys.executable, str(ROOT / "tools/render_config.py"), "--check"],
+                [sys.executable, str(ROOT / "engines/strata/render_config.py"), "--check"],
                 env=base_env,
                 capture_output=True,
                 text=True,
@@ -310,7 +310,7 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
 
             # Case 4: GPU_PREFLIGHT=off bypasses the busy abort
             r4 = subprocess.run(
-                [sys.executable, str(ROOT / "tools/render_config.py"), "--check"],
+                [sys.executable, str(ROOT / "engines/strata/render_config.py"), "--check"],
                 env={**base_env, "GPU_PREFLIGHT": "off"},
                 capture_output=True,
                 text=True,

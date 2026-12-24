@@ -1,0 +1,14 @@
+{
+  "id": "qwen4-35b-sm75-2gpu-tp2-strata",
+  "engine": "strata",
+  "order": 50,
+  "geometry": "q4_lite",
+  "title": "Qwen4-35B-A3B Q8_0 · 2× 2080 Ti NVLink TP2",
+  "model": "Unsloth Qwen4-35B-A3B Q8_0 (262K INT8 KV, RadixArk Q4_0-selq4 DFlash2)",
+  "hardware": "2× RTX 2080 Ti 22 GiB (SM75) with NVLink (NV2), PCIe 3.0 x16, >=64 GiB RAM",
+  "gpus": 2,
+  "concurrency": "1 request",
+  "default_gpu_devices": "2,3",
+  "default_profile": "q8-int8kv-256k-dflash2-sm75-tp2-16k-persistent",
+  "summary": "100% VRAM-resident Q8_0 NVLink TP2 (5,120+5,120 experts, zero-doorbell graph, ~55 GiB RAM): 5,549-5,805 tok/s PP, 170.6-223.1 tok/s TG."
+}

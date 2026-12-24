@@ -7,10 +7,11 @@ TRIM='q4km-int8kv-256k-dflash2-sm75-tcwide-c50-trim24-fused-persistent'
 class ProfileRender(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
-  (self.root/'tools').mkdir();(self.root/'source').mkdir()
-  for name in ['render_config.py','source_config.py']:shutil.copy2(ROOT/'tools'/name,self.root/'tools'/name)
-  shutil.copytree(ROOT/'routes/qwen3.8fn-sm75-2gpu-tp2/profiles',self.root/'profiles')
-  manifest=self.root/'upstream.json';manifest.write_text(json.dumps({'revision':'fixture','path':str(self.root/'source')}))
+  (self.root/'tools').mkdir();(self.root/'engines/strata').mkdir(parents=True);(self.root/'source').mkdir()
+  shutil.copy2(ROOT/'tools/source_config.py',self.root/'tools/source_config.py')
+  shutil.copy2(ROOT/'engines/strata/render_config.py',self.root/'engines/strata/render_config.py')
+  shutil.copytree(ROOT/'routes/qwen3.8fn-sm75-2gpu-tp2-strata/profiles',self.root/'profiles')
+  manifest=self.root/'engines/strata/upstream.json';manifest.write_text(json.dumps({'engine':'strata','revision':'fixture','path':str(self.root/'source')}))
   self.env={k:v for k,v in os.environ.items() if not k.startswith(('STRATA_','GGML_','LLAMA_'))}
   self.env.update(UPSTREAM_MANIFEST=str(manifest),STRATA_SOURCE_DIR=str(self.root/'source'),CPU_NUMA_POLICY='off',
    TARGET_MODEL=str(self.root/'models/first.gguf'),PACK_DIR=str(self.root/'pack'),DRAFT_PACK=str(self.root/'draft.pack'),
@@ -18,7 +19,7 @@ class ProfileRender(unittest.TestCase):
    PERSISTENT_CACHE_DIR=str(self.root/'kv'),VISION_MODE='cpu',VISION_BIN=str(self.root/'vision'),MMPROJ=str(self.root/'projector.gguf'),
    VISION_THREADS='16',VISION_MAX_TOKENS='1024',GPU_DEVICES='2,3',HOST='127.0.0.1',PORT='3893',CUDA_TOOLKIT=str(self.root/'cuda'))
  def render(self,profile):
-  return subprocess.run([sys.executable,str(self.root/'tools/render_config.py')],env={**self.env,'PROFILE':profile},text=True,capture_output=True)
+  return subprocess.run([sys.executable,str(self.root/'engines/strata/render_config.py')],env={**self.env,'PROFILE':profile},text=True,capture_output=True)
  def test_host_model_vision_and_precision_are_preserved(self):
   a=self.render(BASE);b=self.render(TRIM);self.assertEqual(a.returncode,0,a.stderr);self.assertEqual(b.returncode,0,b.stderr);a=json.loads(a.stdout);b=json.loads(b.stdout)
   self.assertEqual(b['layer_split'],'24');self.assertEqual(b['gpu'],[2,3]);self.assertEqual(b['vision'],a['vision'])

@@ -1,0 +1,16 @@
+{
+  "id": "qwen4-35b-sm75-dp-1gpu-strata",
+  "engine": "strata",
+  "order": 70,
+  "geometry": "q4_lite",
+  "title": "Qwen4-35B-A3B Q8_0 · N× 2080 Ti DP=N (Shared Arena)",
+  "model": "Unsloth Qwen4-35B-A3B Q8_0 (262K INT8 KV, RadixArk Q4_0-selq4 DFlash2)",
+  "hardware": "2+ RTX 2080 Ti 22 GiB (SM75), PCIe 3.0 x16, >=64 GiB RAM (no NVLink required)",
+  "gpus": "2+",
+  "min_gpus": 2,
+  "gpu_step": 1,
+  "concurrency": "N req (DP=N)",
+  "default_gpu_devices": "2,3",
+  "default_profile": "q8-int8kv-256k-dflash2-sm75-dp-1gpu-32k-shared",
+  "summary": "N concurrent 1-GPU Q8_0 streams via --gpu (DP=2/3/4/...) in ~57 GiB RAM (shared arena + mmap PLE + --kv-grow): 6,516-6,801 PP / 232.9-348.0 TG agg on DP=2."
+}

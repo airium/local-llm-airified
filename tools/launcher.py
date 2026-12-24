@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive TUI and CLI route launcher for Airified Strata."""
+"""Interactive TUI and CLI route launcher for Local LLM Airified."""
 from __future__ import annotations
 
 import argparse
@@ -53,7 +53,7 @@ def build_serve_command(
         cmd.extend(["--host", host])
     if max_context:
         cmd.extend(["--max-context", str(max_context)])
-    if vram_reserve_mib:
+    if vram_reserve_mib and route.get("engine", "strata") == "strata":
         cmd.extend(["--vram-reserve-mib", str(vram_reserve_mib)])
     if print_config:
         cmd.append("--print-config")
@@ -66,17 +66,19 @@ def format_route_list(root: Path, routes: list[dict]) -> str:
     """Format a human-readable summary of all discovered routes and profiles."""
     status = build_status(root)
     lines = [
-        "Airified Strata routes",
-        f"  Engine (flash_next) : {'ready (build/sm75/strata)' if status['engine_built'] else 'missing (run: bash build.sh)'}",
-        f"  Engine (q4_lite)    : {'ready (build/sm75-q4lite/strata)' if status.get('engine_q4lite_built') else 'missing (run: bash build.sh --geometry q4_lite)'}",
-        f"  Vision reader       : {'ready (build/vision-sm75/bin/strata-vision)' if status['vision_built'] else 'missing (run: bash build-vision.sh)'}",
+        "Local LLM Airified routes",
+        f"  Strata (flash_next) : {'ready (build/strata/sm75/strata)' if status['strata_flash_next_built'] else 'missing (run: bash build.sh --engine strata --geometry flash_next)'}",
+        f"  Strata (q4_lite)    : {'ready (build/strata/sm75-q4lite/strata)' if status['strata_q4lite_built'] else 'missing (run: bash build.sh --engine strata --geometry q4_lite)'}",
+        f"  Strata vision       : {'ready (build/strata/vision-sm75/bin/strata-vision)' if status['strata_vision_built'] else 'missing (run: bash build-vision.sh)'}",
+        f"  llama.cpp           : {'ready (build/llama-cpp/sm75-q8-persist/bin/llama-server)' if status['llama_cpp_built'] else 'missing (run: bash build.sh --engine llama-cpp)'}",
         "",
     ]
     for route in routes:
         eff = effective_route_defaults(root, route)
         cfg_tag = "config.env" if route["has_route_config"] else "defaults"
+        eng = route.get("engine", "strata")
         lines.append(
-            f"* {route['id']}  [{route['gpus']} GPU · {route['concurrency']}]  ({cfg_tag})"
+            f"* {route['id']}  [{eng} · {route['gpus']} GPU · {route['concurrency']}]  ({cfg_tag})"
         )
         lines.append(f"    {route['title']} — {route['summary']}")
         lines.append(
@@ -115,23 +117,25 @@ def run_plain_menu(root: Path, routes: list[dict]) -> list[str] | None:
     """Interactive numbered text menu fallback (zero curses dependency)."""
     while True:
         status = build_status(root)
-        print("\n=== Airified Strata Launcher ===")
+        print("\n=== Local LLM Airified Launcher ===")
         print(
-            f"Engine(flash_next): {'ready' if status['engine_built'] else 'MISSING'} | "
-            f"Engine(q4_lite): {'ready' if status.get('engine_q4lite_built') else 'MISSING'} | "
-            f"Vision: {'ready' if status['vision_built'] else 'MISSING'}"
+            f"Strata(flash_next): {'ready' if status['strata_flash_next_built'] else 'MISSING'} | "
+            f"Strata(q4_lite): {'ready' if status['strata_q4lite_built'] else 'MISSING'} | "
+            f"Strata-vision: {'ready' if status['strata_vision_built'] else 'MISSING'} | "
+            f"llama.cpp: {'ready' if status['llama_cpp_built'] else 'MISSING'}"
         )
         print("\nSelect a route:")
         for idx, route in enumerate(routes, 1):
-            print(f"  {idx}) {route['id']}  ({route['gpus']} GPU, {route['concurrency']}) — {route['title']}")
-        print("  b) Build all engines (bash build.sh --geometry all)")
-        print("  v) Build vision reader (bash build-vision.sh)")
+            eng = route.get("engine", "strata")
+            print(f"  {idx}) {route['id']}  ({eng}, {route['gpus']} GPU, {route['concurrency']}) — {route['title']}")
+        print("  b) Build all engines (bash build.sh --engine all --geometry all)")
+        print("  v) Build Strata vision reader (bash build-vision.sh)")
         print("  q) Quit")
         choice = input("\nRoute> ").strip().lower()
         if choice in ("q", "quit", "exit"):
             return None
         if choice == "b":
-            _run_foreground(["bash", str(root / "build.sh"), "--geometry", "all"], root)
+            _run_foreground(["bash", str(root / "build.sh"), "--engine", "all", "--geometry", "all"], root)
             continue
         if choice == "v":
             _run_foreground(["bash", str(root / "build-vision.sh")], root)
@@ -147,6 +151,7 @@ def run_plain_menu(root: Path, routes: list[dict]) -> list[str] | None:
         port_override: str | None = None
         while True:
             print(f"\n--- Route: {route['id']} ({route['title']}) ---")
+            print(f"Engine:   {route.get('engine', 'strata')}")
             print(f"Hardware: {route['hardware']}")
             print(f"Model:    {route['model']}")
             print("Profiles:")
@@ -288,13 +293,17 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
             stdscr.erase()
             h, w = stdscr.getmaxyx()
             status = build_status(root)
-            _safe_addstr(stdscr, 0, 1, "Airified Strata Launcher", c_title)
-            eng_txt = "flash_next:ready" if status["engine_built"] else "flash_next:MISSING"
-            q4l_txt = "q4_lite:ready" if status.get("engine_q4lite_built") else "q4_lite:MISSING"
-            vis_txt = "vision:ready" if status["vision_built"] else "vision:MISSING"
-            _safe_addstr(stdscr, 1, 1, eng_txt, c_ok if status["engine_built"] else c_warn)
-            _safe_addstr(stdscr, 1, 1 + len(eng_txt) + 3, q4l_txt, c_ok if status.get("engine_q4lite_built") else c_warn)
-            _safe_addstr(stdscr, 1, 1 + len(eng_txt) + len(q4l_txt) + 6, vis_txt, c_ok if status["vision_built"] else c_warn)
+            _safe_addstr(stdscr, 0, 1, "Local LLM Airified Launcher", c_title)
+            items = [
+                ("strata-fn:" + ("ready" if status["strata_flash_next_built"] else "MISSING"), status["strata_flash_next_built"]),
+                ("strata-q4l:" + ("ready" if status["strata_q4lite_built"] else "MISSING"), status["strata_q4lite_built"]),
+                ("vision:" + ("ready" if status["strata_vision_built"] else "MISSING"), status["strata_vision_built"]),
+                ("llama.cpp:" + ("ready" if status["llama_cpp_built"] else "MISSING"), status["llama_cpp_built"]),
+            ]
+            cx = 1
+            for text, ok in items:
+                _safe_addstr(stdscr, 1, cx, text, c_ok if ok else c_warn)
+                cx += len(text) + 3
             _safe_addstr(stdscr, 2, 0, "-" * max(0, w - 1), curses.A_DIM)
 
             if screen == "routes":
@@ -303,7 +312,8 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
                 for idx, route in enumerate(routes):
                     marker = ">" if idx == route_idx else " "
                     cfg_mark = "[config.env]" if route["has_route_config"] else "[defaults]  "
-                    line = f"{marker} {route['id']:<26} {str(route['gpus']):>4} GPU  {route['concurrency']:<13} {cfg_mark} {route['title']}"
+                    eng = route.get("engine", "strata")
+                    line = f"{marker} {route['id']:<35} {eng:<9} {str(route['gpus']):>3}G  {cfg_mark} {route['title']}"
                     _safe_addstr(stdscr, y, 1, line, c_sel if idx == route_idx else curses.A_NORMAL)
                     y += 1
 
@@ -311,7 +321,7 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
                 eff = effective_route_defaults(root, cur)
                 detail_y = max(y + 1, h - 8)
                 _safe_addstr(stdscr, detail_y, 0, "-" * max(0, w - 1), curses.A_DIM)
-                _safe_addstr(stdscr, detail_y + 1, 1, f"Model   : {cur['model']}")
+                _safe_addstr(stdscr, detail_y + 1, 1, f"Model   : {cur['model']} ({cur.get('engine', 'strata')})")
                 _safe_addstr(stdscr, detail_y + 2, 1, f"Hardware: {cur['hardware']}")
                 _safe_addstr(stdscr, detail_y + 3, 1, f"Summary : {cur['summary']}")
                 _safe_addstr(
@@ -325,7 +335,7 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
                     stdscr,
                     h - 1,
                     1,
-                    "[Up/Down] Move  [Enter] Open route  [b] Build engine  [v] Build vision  [q] Quit",
+                    "[Up/Down] Move  [Enter] Open route  [b] Build route engine  [v] Build Strata vision  [q] Quit",
                     curses.A_BOLD,
                 )
                 stdscr.refresh()
@@ -337,7 +347,7 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
                 elif ch in (curses.KEY_DOWN, ord("j")):
                     route_idx = (route_idx + 1) % len(routes)
                 elif ch in (ord("b"), ord("B")):
-                    _run_external_from_curses(["bash", str(root / "build.sh"), "--geometry", "all"], root)
+                    _run_external_from_curses(["bash", str(root / "build.sh"), "--route", routes[route_idx]["id"]], root)
                 elif ch in (ord("v"), ord("V")):
                     _run_external_from_curses(["bash", str(root / "build-vision.sh")], root)
                 elif ch in (10, 13, curses.KEY_ENTER, curses.KEY_RIGHT, ord("l")):
@@ -430,7 +440,7 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
 def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     parser = argparse.ArgumentParser(
         prog="launcher.sh",
-        description="Interactive TUI and CLI launcher for Airified Strata deployment routes.",
+        description="Interactive TUI and CLI launcher for Local LLM Airified deployment routes.",
     )
     parser.add_argument("-l", "--list", action="store_true", help="List available routes and profiles.")
     parser.add_argument("--json", action="store_true", help="With --list, output JSON metadata.")
@@ -441,10 +451,10 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     parser.add_argument("--port", help="Override HTTP listen port.")
     parser.add_argument("--host", help="Override HTTP listen address.")
     parser.add_argument("--max-context", help="Override MAX_CONTEXT token limit.")
-    parser.add_argument("--vram-reserve-mib", help="Override VRAM_RESERVE_MIB (auto or integer >= 100).")
-    parser.add_argument("--print-config", action="store_true", help="Print resolved Strata JSON without starting.")
-    parser.add_argument("--build", action="store_true", help="Build the shared SM75 Strata engine (build.sh).")
-    parser.add_argument("--build-vision", action="store_true", help="Build the shared vision reader (build-vision.sh).")
+    parser.add_argument("--vram-reserve-mib", help="Override VRAM_RESERVE_MIB (Strata routes; auto or integer >= 100).")
+    parser.add_argument("--print-config", action="store_true", help="Print resolved launch JSON without starting.")
+    parser.add_argument("--build", action="store_true", help="Build engine(s) via build.sh (pass --route/--engine/etc.).")
+    parser.add_argument("--build-vision", action="store_true", help="Build the shared Strata vision reader (build-vision.sh).")
     parser.add_argument("--plain", action="store_true", help="Use numbered text prompts instead of the curses TUI.")
     args, extra = parser.parse_known_args(argv)
     if extra and extra[0] == "--":
@@ -456,7 +466,10 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
     args, extra = parse_args(sys.argv[1:] if argv is None else argv)
 
     if args.build:
-        return _run_foreground(["bash", str(root / "build.sh"), *extra], root)
+        build_args = list(extra)
+        if args.route:
+            build_args = ["--route", args.route, *build_args]
+        return _run_foreground(["bash", str(root / "build.sh"), *build_args], root)
     if args.build_vision:
         return _run_foreground(["bash", str(root / "build-vision.sh"), *extra], root)
 
@@ -485,7 +498,6 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
             print(format_route_list(root, routes), end="")
         return 0
 
-    # Non-interactive direct route dispatch whenever --route or launch flags are supplied.
     direct_requested = any(
         [
             args.route,

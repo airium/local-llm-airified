@@ -1,0 +1,13 @@
+{
+  "id": "qwen3.8fn-sm75-1gpu-strata",
+  "engine": "strata",
+  "order": 20,
+  "title": "Qwen3.8-Flash-Next · 1x 2080 Ti Standalone",
+  "model": "OrcaRouter Qwen3.8-Flash-Next-Uncensored Q4_K_M (262K INT8 KV, DFlash2)",
+  "hardware": "1x RTX 2080 Ti 22 GiB (SM75), PCIe 3.0 x16, >=128 GiB RAM",
+  "gpus": 1,
+  "concurrency": "1 request",
+  "default_gpu_devices": "0",
+  "default_profile": "q4km-int8kv-256k-dflash2-sm75-1gpu-32k-hcnative-persistent",
+  "summary": "Single-card 22 GiB deployment (32K prefill, --kv-grow): 1926-2041 tok/s PP, 79.0-102.5 tok/s TG, up to 4,981 slots."
+}

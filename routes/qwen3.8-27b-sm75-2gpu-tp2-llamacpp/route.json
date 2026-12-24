@@ -1,0 +1,15 @@
+{
+  "id": "qwen3.8-27b-sm75-2gpu-tp2-llamacpp",
+  "engine": "llama-cpp",
+  "title": "2× 2080 Ti NVLink (TP2 · Qwen3.8-27B Q8_0 · llama.cpp)",
+  "model": "Qwen3.8-27B Q8_0 (OrcaRouter Uncensored GGUF)",
+  "geometry": "llama_cpp",
+  "max_context": 262144,
+  "hardware": "2× RTX 2080 Ti 22 GiB NVLink (SM75), >= 14 GiB RAM",
+  "gpus": 2,
+  "concurrency": "Single-stream",
+  "order": 80,
+  "default_profile": "tp-q8kv-262144-q8draft-sharedhead-gpuvision-u1024",
+  "default_gpu_devices": "2,3",
+  "summary": "Dense 27B Q8_0 target + Q8_0 KV (256K) + shared-head Q8_0 DFlash2-3 + GPU vision + automatic tiered SSD prefix cache."
+}

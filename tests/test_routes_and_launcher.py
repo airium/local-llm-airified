@@ -31,53 +31,61 @@ class RouteRegistryAndLauncher(unittest.TestCase):
         self.assertEqual(
             ids,
             [
-                "qwen3.8fn-sm75-2gpu-tp2",
-                "qwen3.8fn-sm75-1gpu",
-                "qwen3.8fn-sm75-dp-1gpu",
-                "qwen3.8fn-sm75-dp-tp2",
-                "qwen4-35b-sm75-2gpu-tp2",
-                "qwen4-35b-sm75-1gpu",
-                "qwen4-35b-sm75-dp-1gpu",
+                "qwen3.8fn-sm75-2gpu-tp2-strata",
+                "qwen3.8fn-sm75-1gpu-strata",
+                "qwen3.8fn-sm75-dp-1gpu-strata",
+                "qwen3.8fn-sm75-dp-tp2-strata",
+                "qwen4-35b-sm75-2gpu-tp2-strata",
+                "qwen4-35b-sm75-1gpu-strata",
+                "qwen4-35b-sm75-dp-1gpu-strata",
+                "qwen3.8-27b-sm75-2gpu-tp2-llamacpp",
             ],
         )
         by_id = {r["id"]: r for r in routes}
-        self.assertEqual(by_id["qwen3.8fn-sm75-2gpu-tp2"]["gpus"], 2)
-        self.assertEqual(by_id["qwen3.8fn-sm75-2gpu-tp2"]["geometry"], "flash_next")
-        self.assertEqual(by_id["qwen3.8fn-sm75-1gpu"]["gpus"], 1)
-        self.assertEqual(by_id["qwen3.8fn-sm75-dp-1gpu"]["gpus"], "2+")
-        self.assertEqual(by_id["qwen3.8fn-sm75-dp-1gpu"]["min_gpus"], 2)
-        self.assertEqual(by_id["qwen3.8fn-sm75-dp-tp2"]["gpus"], "4+")
-        self.assertEqual(by_id["qwen3.8fn-sm75-dp-tp2"]["min_gpus"], 4)
-        self.assertEqual(by_id["qwen3.8fn-sm75-dp-tp2"]["gpu_step"], 2)
-        self.assertEqual(by_id["qwen4-35b-sm75-2gpu-tp2"]["gpus"], 2)
-        self.assertEqual(by_id["qwen4-35b-sm75-2gpu-tp2"]["geometry"], "q4_lite")
-        self.assertEqual(by_id["qwen4-35b-sm75-1gpu"]["gpus"], 1)
-        self.assertEqual(by_id["qwen4-35b-sm75-1gpu"]["geometry"], "q4_lite")
-        self.assertEqual(by_id["qwen4-35b-sm75-dp-1gpu"]["gpus"], "2+")
-        self.assertEqual(by_id["qwen4-35b-sm75-dp-1gpu"]["geometry"], "q4_lite")
+        self.assertEqual(by_id["qwen3.8fn-sm75-2gpu-tp2-strata"]["engine"], "strata")
+        self.assertEqual(by_id["qwen3.8fn-sm75-2gpu-tp2-strata"]["gpus"], 2)
+        self.assertEqual(by_id["qwen3.8fn-sm75-2gpu-tp2-strata"]["geometry"], "flash_next")
+        self.assertEqual(by_id["qwen3.8fn-sm75-1gpu-strata"]["gpus"], 1)
+        self.assertEqual(by_id["qwen3.8fn-sm75-dp-1gpu-strata"]["gpus"], "2+")
+        self.assertEqual(by_id["qwen3.8fn-sm75-dp-1gpu-strata"]["min_gpus"], 2)
+        self.assertEqual(by_id["qwen3.8fn-sm75-dp-tp2-strata"]["gpus"], "4+")
+        self.assertEqual(by_id["qwen3.8fn-sm75-dp-tp2-strata"]["min_gpus"], 4)
+        self.assertEqual(by_id["qwen3.8fn-sm75-dp-tp2-strata"]["gpu_step"], 2)
+        self.assertEqual(by_id["qwen4-35b-sm75-2gpu-tp2-strata"]["gpus"], 2)
+        self.assertEqual(by_id["qwen4-35b-sm75-2gpu-tp2-strata"]["geometry"], "q4_lite")
+        self.assertEqual(by_id["qwen4-35b-sm75-1gpu-strata"]["gpus"], 1)
+        self.assertEqual(by_id["qwen4-35b-sm75-1gpu-strata"]["geometry"], "q4_lite")
+        self.assertEqual(by_id["qwen4-35b-sm75-dp-1gpu-strata"]["gpus"], "2+")
+        self.assertEqual(by_id["qwen4-35b-sm75-dp-1gpu-strata"]["geometry"], "q4_lite")
+        self.assertEqual(by_id["qwen3.8-27b-sm75-2gpu-tp2-llamacpp"]["engine"], "llama-cpp")
+        self.assertEqual(by_id["qwen3.8-27b-sm75-2gpu-tp2-llamacpp"]["gpus"], 2)
         self.assertEqual(
-            by_id["qwen3.8fn-sm75-1gpu"]["profiles"][0]["name"],
+            by_id["qwen3.8fn-sm75-1gpu-strata"]["profiles"][0]["name"],
             "q4km-int8kv-256k-dflash2-sm75-1gpu-32k-hcnative-persistent",
         )
         self.assertEqual(
-            by_id["qwen3.8fn-sm75-dp-1gpu"]["profiles"][0]["name"],
+            by_id["qwen3.8fn-sm75-dp-1gpu-strata"]["profiles"][0]["name"],
             "q4km-int8kv-256k-dflash2-sm75-dp-1gpu-32k-hcnative-shared",
         )
         self.assertEqual(
-            by_id["qwen3.8fn-sm75-dp-tp2"]["profiles"][0]["name"],
+            by_id["qwen3.8fn-sm75-dp-tp2-strata"]["profiles"][0]["name"],
             "q4km-int8kv-256k-dflash2-sm75-dp-tp2-16k-hcnative-shared",
         )
         self.assertEqual(
-            by_id["qwen4-35b-sm75-2gpu-tp2"]["profiles"][0]["name"],
+            by_id["qwen4-35b-sm75-2gpu-tp2-strata"]["profiles"][0]["name"],
             "q8-int8kv-256k-dflash2-sm75-tp2-16k-persistent",
         )
         self.assertEqual(
-            by_id["qwen4-35b-sm75-1gpu"]["profiles"][0]["name"],
+            by_id["qwen4-35b-sm75-1gpu-strata"]["profiles"][0]["name"],
             "q8-int8kv-256k-dflash2-sm75-1gpu-32k-persistent",
         )
         self.assertEqual(
-            by_id["qwen4-35b-sm75-dp-1gpu"]["profiles"][0]["name"],
+            by_id["qwen4-35b-sm75-dp-1gpu-strata"]["profiles"][0]["name"],
             "q8-int8kv-256k-dflash2-sm75-dp-1gpu-32k-shared",
+        )
+        self.assertEqual(
+            by_id["qwen3.8-27b-sm75-2gpu-tp2-llamacpp"]["profiles"][0]["name"],
+            "tp-q8kv-262144-q8draft-sharedhead-gpuvision-u1024",
         )
 
     def test_launcher_list_text_and_json(self):
@@ -85,13 +93,14 @@ class RouteRegistryAndLauncher(unittest.TestCase):
         env["PYTHON_BIN"] = sys.executable
         res = subprocess.run(["bash", str(ROOT / "launcher.sh"), "--list"], env=env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("qwen3.8fn-sm75-2gpu-tp2", res.stdout)
-        self.assertIn("qwen3.8fn-sm75-1gpu", res.stdout)
-        self.assertIn("qwen3.8fn-sm75-dp-1gpu", res.stdout)
-        self.assertIn("qwen3.8fn-sm75-dp-tp2", res.stdout)
-        self.assertIn("qwen4-35b-sm75-2gpu-tp2", res.stdout)
-        self.assertIn("qwen4-35b-sm75-1gpu", res.stdout)
-        self.assertIn("qwen4-35b-sm75-dp-1gpu", res.stdout)
+        self.assertIn("qwen3.8fn-sm75-2gpu-tp2-strata", res.stdout)
+        self.assertIn("qwen3.8fn-sm75-1gpu-strata", res.stdout)
+        self.assertIn("qwen3.8fn-sm75-dp-1gpu-strata", res.stdout)
+        self.assertIn("qwen3.8fn-sm75-dp-tp2-strata", res.stdout)
+        self.assertIn("qwen4-35b-sm75-2gpu-tp2-strata", res.stdout)
+        self.assertIn("qwen4-35b-sm75-1gpu-strata", res.stdout)
+        self.assertIn("qwen4-35b-sm75-dp-1gpu-strata", res.stdout)
+        self.assertIn("qwen3.8-27b-sm75-2gpu-tp2-llamacpp", res.stdout)
 
         res_json = subprocess.run(
             ["bash", str(ROOT / "launcher.sh"), "--list", "--json"], env=env, capture_output=True, text=True
@@ -101,13 +110,14 @@ class RouteRegistryAndLauncher(unittest.TestCase):
         self.assertEqual(
             [r["id"] for r in payload["routes"]],
             [
-                "qwen3.8fn-sm75-2gpu-tp2",
-                "qwen3.8fn-sm75-1gpu",
-                "qwen3.8fn-sm75-dp-1gpu",
-                "qwen3.8fn-sm75-dp-tp2",
-                "qwen4-35b-sm75-2gpu-tp2",
-                "qwen4-35b-sm75-1gpu",
-                "qwen4-35b-sm75-dp-1gpu",
+                "qwen3.8fn-sm75-2gpu-tp2-strata",
+                "qwen3.8fn-sm75-1gpu-strata",
+                "qwen3.8fn-sm75-dp-1gpu-strata",
+                "qwen3.8fn-sm75-dp-tp2-strata",
+                "qwen4-35b-sm75-2gpu-tp2-strata",
+                "qwen4-35b-sm75-1gpu-strata",
+                "qwen4-35b-sm75-dp-1gpu-strata",
+                "qwen3.8-27b-sm75-2gpu-tp2-llamacpp",
             ],
         )
 
@@ -144,7 +154,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                 STRATA_POOL_CORES="9-15,24-30,40-46,56-62",
             )
             res = subprocess.run(
-                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-1gpu", "--gpu", "2", "--port", "3894", "--print-config"],
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-1gpu-strata", "--gpu", "2", "--port", "3894", "--print-config"],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -163,7 +173,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             self.assertIn("slot_save_path", cfg)
 
             bad = subprocess.run(
-                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-1gpu", "--gpu", "0,1", "--print-config"],
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-1gpu-strata", "--gpu", "0,1", "--print-config"],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -187,7 +197,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                     "bash",
                     str(ROOT / "launcher.sh"),
                     "--route",
-                    "qwen3.8fn-sm75-dp-1gpu",
+                    "qwen3.8fn-sm75-dp-1gpu-strata",
                     "--gpu",
                     "3,2,1,0",
                     "--port",
@@ -227,7 +237,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                     "bash",
                     str(ROOT / "launcher.sh"),
                     "--route",
-                    "qwen3.8fn-sm75-dp-1gpu",
+                    "qwen3.8fn-sm75-dp-1gpu-strata",
                     "--gpu",
                     "0,1",
                     "--print-config",
@@ -245,7 +255,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                     "bash",
                     str(ROOT / "launcher.sh"),
                     "--route",
-                    "qwen3.8fn-sm75-dp-1gpu",
+                    "qwen3.8fn-sm75-dp-1gpu-strata",
                     "--gpu",
                     "0,1,3",
                     "--print-config",
@@ -260,7 +270,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
 
             # 3. Single GPU or duplicate GPUs are rejected for dp-1gpu.
             bad_gpu = subprocess.run(
-                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-dp-1gpu", "--gpu", "0", "--print-config"],
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-dp-1gpu-strata", "--gpu", "0", "--print-config"],
                 env={**env, "REPLICA_HOST_CORES": ""},
                 capture_output=True,
                 text=True,
@@ -269,7 +279,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             self.assertIn("at least 2 replicas", bad_gpu.stderr)
 
             dup_gpu = subprocess.run(
-                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-dp-1gpu", "--gpu", "0,0", "--print-config"],
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-dp-1gpu-strata", "--gpu", "0,0", "--print-config"],
                 env={**env, "REPLICA_HOST_CORES": ""},
                 capture_output=True,
                 text=True,
@@ -279,7 +289,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
 
             # 4. Wrong REPLICA_HOST_CORES length is rejected.
             bad_cores = subprocess.run(
-                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-dp-1gpu", "--gpu", "0,1,2,3", "--print-config"],
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-dp-1gpu-strata", "--gpu", "0,1,2,3", "--print-config"],
                 env={**env, "REPLICA_HOST_CORES": "0,20"},
                 capture_output=True,
                 text=True,
@@ -293,7 +303,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                     "bash",
                     str(ROOT / "launcher.sh"),
                     "--route",
-                    "qwen3.8fn-sm75-dp-tp2",
+                    "qwen3.8fn-sm75-dp-tp2-strata",
                     "--gpu",
                     "0,1,2,3",
                     "--port",
@@ -325,7 +335,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                     "bash",
                     str(ROOT / "launcher.sh"),
                     "--route",
-                    "qwen3.8fn-sm75-dp-tp2",
+                    "qwen3.8fn-sm75-dp-tp2-strata",
                     "--gpu",
                     "0,1,2,3,4,5",
                     "--print-config",
@@ -341,7 +351,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             )
 
             odd_tp2 = subprocess.run(
-                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-dp-tp2", "--gpu", "0,1,2", "--print-config"],
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen3.8fn-sm75-dp-tp2-strata", "--gpu", "0,1,2", "--print-config"],
                 env={**env, "REPLICA_HOST_CORES": ""},
                 capture_output=True,
                 text=True,
@@ -353,12 +363,12 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             fake_route = Path(temp) / "bad-route"
             (fake_route / "profiles").mkdir(parents=True)
             base = json.loads(
-                (ROOT / "routes/qwen3.8fn-sm75-dp-1gpu/profiles/q4km-int8kv-256k-dflash2-sm75-dp-1gpu-32k-hcnative-shared.json").read_text()
+                (ROOT / "routes/qwen3.8fn-sm75-dp-1gpu-strata/profiles/q4km-int8kv-256k-dflash2-sm75-dp-1gpu-32k-hcnative-shared.json").read_text()
             )
             base["persistent_cache"] = True
             (fake_route / "profiles/bad-persist.json").write_text(json.dumps(base))
             bad_p = subprocess.run(
-                [sys.executable, str(ROOT / "tools/render_config.py")],
+                [sys.executable, str(ROOT / "engines/strata/render_config.py")],
                 env={
                     **env,
                     "ROUTE_DIR": str(fake_route),
@@ -372,12 +382,12 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             self.assertIn("persistent_cache is not supported", bad_p.stderr)
 
             tp2_base = json.loads(
-                (ROOT / "routes/qwen3.8fn-sm75-2gpu-tp2/profiles/q4km-int8kv-256k-dflash2-sm75-tp2-16k-hcnative.json").read_text()
+                (ROOT / "routes/qwen3.8fn-sm75-2gpu-tp2-strata/profiles/q4km-int8kv-256k-dflash2-sm75-tp2-16k-hcnative.json").read_text()
             )
             tp2_base["kv_grow"] = True
             (fake_route / "profiles/bad-kvgrow-tp2.json").write_text(json.dumps(tp2_base))
             bad_kv = subprocess.run(
-                [sys.executable, str(ROOT / "tools/render_config.py")],
+                [sys.executable, str(ROOT / "engines/strata/render_config.py")],
                 env={
                     **env,
                     "ROUTE_DIR": str(fake_route),
@@ -449,11 +459,11 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             fake = Path(temp)
             shutil.copytree(ROOT / "tools", fake / "tools")
             shutil.copytree(ROOT / "routes", fake / "routes")
-            shutil.copytree(ROOT / "presets", fake / "presets")
+            shutil.copytree(ROOT / "engines", fake / "engines")
             shutil.copy2(ROOT / "launcher.sh", fake / "launcher.sh")
             (fake / "vendor/strata/terminal/serve").mkdir(parents=True)
             (fake / "vendor/strata/terminal/serve/server.py").write_text("")
-            (fake / "upstream.json").write_text(json.dumps({"revision": "root", "path": "vendor/strata"}))
+            (fake / "engines/strata/upstream.json").write_text(json.dumps({"engine": "strata", "revision": "root", "path": "vendor/strata"}))
             # A stray repo-root config.env must be ignored so routes never bleed into each other.
             (fake / "config.env").write_text(
                 "PROFILE=q4km-int8kv-256k-dflash2-sm75-tp2-16k-hcnative-persistent\n"
@@ -467,7 +477,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
 
             # 1. Without a route-local config.env, each route uses its own built-in defaults (ignoring root config.env).
             r1 = subprocess.run(
-                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh"), "--print-config"],
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu-strata/serve.sh"), "--print-config"],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -478,10 +488,10 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             self.assertEqual(c1["port"], 3893)
             self.assertEqual(c1["host"], "127.0.0.1")
             self.assertNotIn("vision", c1)
-            self.assertIn("runtime/routes/qwen3.8fn-sm75-1gpu/", c1["log"])
+            self.assertIn("runtime/routes/qwen3.8fn-sm75-1gpu-strata/", c1["log"])
 
             r_dp1 = subprocess.run(
-                ["bash", str(fake / "routes/qwen3.8fn-sm75-dp-1gpu/serve.sh"), "--print-config"],
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-dp-1gpu-strata/serve.sh"), "--print-config"],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -493,13 +503,13 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             )
 
             # 2. Route-local config.env configures only that route.
-            (fake / "routes/qwen3.8fn-sm75-1gpu/config.env").write_text(
+            (fake / "routes/qwen3.8fn-sm75-1gpu-strata/config.env").write_text(
                 "GPU_DEVICES=2\nHOST=0.0.0.0\nPORT=4001\nVISION_MODE=cpu\n"
                 f"MODEL_ROOT={fake / 'custom-models'}\n"
                 "PROFILE=q4km-int8kv-256k-dflash2-sm75-1gpu-auto\n"
             )
             r2 = subprocess.run(
-                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh"), "--print-config"],
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu-strata/serve.sh"), "--print-config"],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -515,7 +525,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
 
             # 3. Caller env overrides route config.env, and CLI flags override caller env.
             r3 = subprocess.run(
-                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh"), "--gpu", "3", "--port", "4003", "--vision", "off", "--print-config"],
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu-strata/serve.sh"), "--gpu", "3", "--port", "4003", "--vision", "off", "--print-config"],
                 env={**env, "PORT": "4002", "GPU_DEVICES": "1"},
                 capture_output=True,
                 text=True,
@@ -530,11 +540,11 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             alt_src = fake / "alt-strata"
             (alt_src / "terminal/serve").mkdir(parents=True)
             (alt_src / "terminal/serve/server.py").write_text("")
-            (fake / "routes/qwen3.8fn-sm75-1gpu/upstream.json").write_text(
-                json.dumps({"revision": "alt", "path": str(alt_src)})
+            (fake / "routes/qwen3.8fn-sm75-1gpu-strata/upstream.json").write_text(
+                json.dumps({"engine": "strata", "revision": "alt", "path": str(alt_src)})
             )
             r4 = subprocess.run(
-                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh"), "--print-config"],
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu-strata/serve.sh"), "--print-config"],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -549,7 +559,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             (venv_bin / "python").symlink_to(sys.executable)
             env_auto = {k: v for k, v in env.items() if k != "PYTHON_BIN"}
             r5 = subprocess.run(
-                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh"), "--print-config"],
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu-strata/serve.sh"), "--print-config"],
                 env=env_auto,
                 capture_output=True,
                 text=True,
@@ -564,10 +574,10 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             outside_cwd.mkdir()
             shutil.copytree(ROOT / "tools", fake / "tools")
             shutil.copytree(ROOT / "routes", fake / "routes")
-            shutil.copytree(ROOT / "presets", fake / "presets")
-            (fake / "upstream.json").write_text(json.dumps({"revision": "root", "path": "vendor/strata"}))
-            (fake / "build/sm75").mkdir(parents=True)
-            (fake / "build/sm75/strata").write_text("")
+            shutil.copytree(ROOT / "engines", fake / "engines")
+            (fake / "engines/strata/upstream.json").write_text(json.dumps({"engine": "strata", "revision": "root", "path": "vendor/strata"}))
+            (fake / "build/strata/sm75").mkdir(parents=True)
+            (fake / "build/strata/sm75/strata").write_text("")
             (fake / "runtime/packs/orca-q4_k_m/tokenizer").mkdir(parents=True)
             (fake / "runtime/dflash2").mkdir(parents=True)
             (fake / "runtime/dflash2/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack").write_text("")
@@ -584,16 +594,16 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                 "data = json.loads(Path(cfg_path).read_text())\n"
                 "print(json.dumps({'cfg_path': cfg_path, 'cwd': os.getcwd(), 'ld': os.environ['LD_LIBRARY_PATH'], 'gpu': data['gpu']}))\n"
             )
-            (fake / "routes/qwen3.8fn-sm75-1gpu/config.env").write_text(
+            (fake / "routes/qwen3.8fn-sm75-1gpu-strata/config.env").write_text(
                 f"TARGET_MODEL={model}\n"
-                "RUNTIME_DIR=runtime/routes/qwen3.8fn-sm75-1gpu\n"
-                "ENGINE_LIBRARY_PATH=build/sm75\n"
+                "RUNTIME_DIR=runtime/routes/qwen3.8fn-sm75-1gpu-strata\n"
+                "ENGINE_LIBRARY_PATH=build/strata/sm75\n"
                 "CPU_NUMA_POLICY=off\n"
             )
             env = self._clean_env()
             env["PYTHON_BIN"] = sys.executable
             res = subprocess.run(
-                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu/serve.sh")],
+                ["bash", str(fake / "routes/qwen3.8fn-sm75-1gpu-strata/serve.sh")],
                 cwd=str(outside_cwd),
                 env=env,
                 capture_output=True,
@@ -601,11 +611,11 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, res.stderr)
             got = json.loads(res.stdout)
-            expected_cfg = str((fake / "runtime/routes/qwen3.8fn-sm75-1gpu/resolved.json").resolve())
+            expected_cfg = str((fake / "runtime/routes/qwen3.8fn-sm75-1gpu-strata/resolved.json").resolve())
             self.assertEqual(Path(got["cfg_path"]).resolve(), Path(expected_cfg))
             self.assertTrue(Path(got["cfg_path"]).is_absolute())
             self.assertEqual(Path(got["cwd"]).resolve(), (fake / "vendor/strata/terminal").resolve())
-            self.assertIn(str((fake / "build/sm75").resolve()), got["ld"].split(os.pathsep))
+            self.assertIn(str((fake / "build/strata/sm75").resolve()), got["ld"].split(os.pathsep))
             self.assertEqual(got["gpu"], [0])
 
     def test_qwen4_q4lite_routes_and_drafter_modes(self):
@@ -617,16 +627,16 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                 RUNTIME_DIR=str(Path(temp) / "rt"),
                 CPU_NUMA_POLICY="off",
             )
-            # 1. TP2 route selects build/sm75-q4lite/strata, native-dense-gguf, split head, no DF2 native head.
+            # 1. TP2 route selects build/strata/sm75-q4lite/strata, native-dense-gguf, split head, no DF2 native head.
             r_tp2 = subprocess.run(
-                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen4-35b-sm75-2gpu-tp2", "--gpu", "2,3", "--print-config"],
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen4-35b-sm75-2gpu-tp2-strata", "--gpu", "2,3", "--print-config"],
                 env=env,
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(r_tp2.returncode, 0, r_tp2.stderr)
             c_tp2 = json.loads(r_tp2.stdout)
-            self.assertTrue(c_tp2["exe"].endswith("build/sm75-q4lite/strata"))
+            self.assertTrue(c_tp2["exe"].endswith("build/strata/sm75-q4lite/strata"))
             self.assertIn("--native-dense-gguf", c_tp2["args"])
             self.assertEqual(c_tp2["args"][c_tp2["args"].index("--tp") + 1], "2")
             self.assertEqual(c_tp2["args"][c_tp2["args"].index("--prefill") + 1], "16384")
@@ -642,14 +652,14 @@ class RouteRegistryAndLauncher(unittest.TestCase):
 
             # 2. 1GPU route enables --kv-grow, 32K prefill, STRATA_DF2_HEAD=native.
             r_1g = subprocess.run(
-                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen4-35b-sm75-1gpu", "--gpu", "2", "--print-config"],
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen4-35b-sm75-1gpu-strata", "--gpu", "2", "--print-config"],
                 env=env,
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(r_1g.returncode, 0, r_1g.stderr)
             c_1g = json.loads(r_1g.stdout)
-            self.assertTrue(c_1g["exe"].endswith("build/sm75-q4lite/strata"))
+            self.assertTrue(c_1g["exe"].endswith("build/strata/sm75-q4lite/strata"))
             self.assertIn("--kv-grow", c_1g["args"])
             self.assertEqual(c_1g["args"][c_1g["args"].index("--prefill") + 1], "32768")
             self.assertEqual(c_1g["env"]["STRATA_DF2_HEAD"], "native")
@@ -658,14 +668,14 @@ class RouteRegistryAndLauncher(unittest.TestCase):
 
             # 3. DP-1GPU route scales automatically to --gpu count with shared arena + mmap PLE + native DF2 head.
             r_dp = subprocess.run(
-                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen4-35b-sm75-dp-1gpu", "--gpu", "2,3", "--print-config"],
+                ["bash", str(ROOT / "launcher.sh"), "--route", "qwen4-35b-sm75-dp-1gpu-strata", "--gpu", "2,3", "--print-config"],
                 env=env,
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(r_dp.returncode, 0, r_dp.stderr)
             c_dp = json.loads(r_dp.stdout)
-            self.assertTrue(c_dp["exe"].endswith("build/sm75-q4lite/strata"))
+            self.assertTrue(c_dp["exe"].endswith("build/strata/sm75-q4lite/strata"))
             self.assertTrue(c_dp["replica_shared_arena"])
             self.assertEqual(c_dp["replicas"], [{"gpus": [2]}, {"gpus": [3]}])
             self.assertEqual(c_dp["args"][c_dp["args"].index("--ple-io") + 1], "mmap")
@@ -677,14 +687,14 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             (fake_route / "profiles").mkdir(parents=True)
             for mode in ("mtp", "auto", "none"):
                 prof = {
-                    "extends": "presets/qwen4-q8-sm75-base.json",
+                    "extends": "engines/strata/presets/qwen4-q8-sm75-base.json",
                     "tp": 2,
                     "prefill": 16384,
                     "drafter": mode,
                 }
                 (fake_route / "profiles" / f"{mode}.json").write_text(json.dumps(prof))
                 r_m = subprocess.run(
-                    [sys.executable, str(ROOT / "tools/render_config.py")],
+                    [sys.executable, str(ROOT / "engines/strata/render_config.py")],
                     env={**env, "ROUTE_DIR": str(fake_route), "PROFILE": mode, "GPU_DEVICES": "2,3"},
                     capture_output=True,
                     text=True,
@@ -713,7 +723,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
             cmd,
             [
                 "bash",
-                str(ROOT / "routes/qwen3.8fn-sm75-1gpu/serve.sh"),
+                str(ROOT / "routes/qwen3.8fn-sm75-1gpu-strata/serve.sh"),
                 "--profile",
                 "q4km-int8kv-256k-dflash2-sm75-1gpu-32k-hcnative",
                 "--vision",

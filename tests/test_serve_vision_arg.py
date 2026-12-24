@@ -19,7 +19,7 @@ class ServeVisionArgument(unittest.TestCase):
                        PROFILE="q4km-int8kv-256k-dflash2-sm75-tcwide-c50-trim24-fused-hcnative-persistent",
                        GPU_DEVICES="2,3")
             return subprocess.run(
-                ["bash", str(ROOT / "routes/qwen3.8fn-sm75-2gpu-tp2/serve.sh"), *args],
+                ["bash", str(ROOT / "routes/qwen3.8fn-sm75-2gpu-tp2-strata/serve.sh"), *args],
                 env=env, capture_output=True, text=True,
             )
 

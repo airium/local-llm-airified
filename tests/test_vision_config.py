@@ -15,7 +15,7 @@ class VisionConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as runtime:
             env.update(PROFILE="q4km-int8kv-256k-dflash2-sm75-tcwide-c50-persistent",
                        GPU_DEVICES="2,3", RUNTIME_DIR=runtime, **settings)
-            return subprocess.run([sys.executable, str(ROOT / "tools/render_config.py"), *(["--check"] if _check else [])],
+            return subprocess.run([sys.executable, str(ROOT / "engines/strata/render_config.py"), *(["--check"] if _check else [])],
                                   env=env, text=True, capture_output=True)
 
     def test_disabled_is_the_existing_text_route(self):

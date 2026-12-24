@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Prepare the manifest's pinned sources without changing existing checkouts."""
+"""Prepare pinned upstream sources without changing existing checkouts."""
+from __future__ import annotations
 
 import argparse
 from pathlib import Path
 import subprocess
 import tempfile
 
-from source_config import checkout_revision, load_manifest, rooted, source_dir
+from source_config import ENGINES, checkout_revision, infer_engine, load_manifest, rooted, source_dir
 
 
-def git(*args):
+def git(*args: str) -> None:
     subprocess.run(["git", *args], check=True)
 
 
-def shallow_clone(url, revision, destination):
+def shallow_clone(url: str, revision: str, destination: Path) -> None:
     # Clone into a sibling so a failed fetch cannot leave a half-setup destination.
     with tempfile.TemporaryDirectory(prefix=f".{destination.name}-", dir=destination.parent) as temporary:
         checkout = Path(temporary) / "checkout"
@@ -30,7 +31,7 @@ def shallow_clone(url, revision, destination):
         checkout.rename(destination)
 
 
-def prepare(entry, destination, base=None):
+def prepare(entry: dict, destination: Path, base: Path | None = None) -> None:
     revision = entry["revision"]
     if destination.exists():
         if checkout_revision(destination) != revision:
@@ -50,17 +51,37 @@ def prepare(entry, destination, base=None):
     print(f"Pinned: {destination} at {revision}", flush=True)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", help="defaults to UPSTREAM_MANIFEST or upstream.json")
-    parser.add_argument("--strata-from", type=Path, help="create the Strata worktree from this local clone")
-    parser.add_argument("--llama-cpp-from", type=Path, help="create the llama.cpp worktree from this local clone")
+    parser.add_argument(
+        "--engine",
+        choices=(*ENGINES, "all"),
+        default="all",
+        help="Engine source(s) to prepare (default: all when --manifest is unset)",
+    )
+    parser.add_argument("--manifest", help="Explicit manifest file (overrides --engine)")
+    parser.add_argument("--strata-from", type=Path, help="Create the Strata worktree from this local clone")
+    parser.add_argument("--llama-cpp-from", type=Path, help="Create the llama.cpp worktree from this local clone")
     options = parser.parse_args()
-    _, manifest = load_manifest(options.manifest)
+
+    def base_for(eng: str) -> Path | None:
+        return options.strata_from if eng == "strata" else options.llama_cpp_from
+
     try:
-        prepare(manifest, source_dir(manifest), options.strata_from)
-        for entry in manifest.get("dependencies", []):
-            prepare(entry, rooted(entry["path"]), options.llama_cpp_from)
+        if options.manifest:
+            _, manifest = load_manifest(options.manifest)
+            eng = infer_engine(manifest)
+            prepare(manifest, source_dir(manifest, engine=eng), base_for(eng))
+            for entry in manifest.get("dependencies", []):
+                prepare(entry, rooted(entry["path"]), options.llama_cpp_from)
+            return
+
+        targets = list(ENGINES) if options.engine == "all" else [options.engine]
+        for eng in targets:
+            _, manifest = load_manifest(engine=eng)
+            prepare(manifest, source_dir(manifest, engine=eng), base_for(eng))
+            for entry in manifest.get("dependencies", []):
+                prepare(entry, rooted(entry["path"]), options.llama_cpp_from)
     except (OSError, subprocess.CalledProcessError) as error:
         raise SystemExit(f"Source setup failed: {error}") from None
 

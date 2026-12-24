@@ -1,0 +1,23 @@
+{
+  "engine": "llama-cpp",
+  "url": "https://github.com/ggml-org/llama.cpp.git",
+  "revision": "5aeac37a35b44fde4bdffaec9159f2fcb253b622",
+  "commit_date": "2026-10-18T10:59:06+02:00",
+  "path": "vendor/llama.cpp",
+  "patches": [
+    "engines/llama-cpp/patches/sm75-q8-attention.patch",
+    "engines/llama-cpp/patches/tp-shared-dflash.patch",
+    "engines/llama-cpp/patches/tp-workspace-and-peer-copy.patch",
+    "engines/llama-cpp/patches/speculative-context-end.patch",
+    "engines/llama-cpp/patches/tp-lazy-collectives.patch",
+    "engines/llama-cpp/patches/dflash-mode-reserve.patch",
+    "engines/llama-cpp/patches/persistent-prefix-cache.patch"
+  ],
+  "dependencies": [],
+  "build": {
+    "cuda_architectures": "75-real",
+    "fa_quants": "q8_0-q8_0;f16-f16",
+    "default_build_dir": "build/llama-cpp/sm75-q8-persist"
+  },
+  "status": "Pinned local SM75/TP fork: six qualified performance patches plus automatic bounded persistent prefix caching with streamed native state, shared immutable chunks, hybrid/draft/media checkpoints, strong identity, quota eviction and corruption recovery."
+}
