@@ -20,7 +20,6 @@ done
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 export UPSTREAM_MANIFEST=${UPSTREAM_MANIFEST:-"${ROOT}/engines/llama-cpp/upstream.json"}
-BUILD_DIR=${BUILD_DIR:-"${ROOT}/build/llama-cpp/sm75-q8-persist"}
 CUDA_TOOLKIT=${CUDA_TOOLKIT:-/usr/local/cuda}
 BUILD_JOBS=${BUILD_JOBS:-16}
 FA_QUANTS=${GGML_CUDA_FA_QUANTS:-"q8_0-q8_0;f16-f16"}
@@ -33,6 +32,20 @@ if [[ -z "${PYTHON_BIN:-}" ]]; then
   else
     PYTHON_BIN="python3"
   fi
+fi
+
+if [[ -z "${BUILD_DIR:-}" ]]; then
+  BUILD_DIR=$("$PYTHON_BIN" - "$UPSTREAM_MANIFEST" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+default = "build/llama-cpp/sm75-q8-persist"
+if p.is_file():
+    data = json.loads(p.read_text(encoding="utf-8"))
+    default = (data.get("build") or {}).get("default_build_dir") or default
+print(default)
+PY
+)
 fi
 
 "$PYTHON_BIN" "${ROOT}/tools/apply_patches.py" --engine llama-cpp

@@ -49,6 +49,14 @@
 | *`qwen3.8fn-sm75-dp-1gpu-strata`（2 卡，`--gpu 3,2`）* | *双卡 2080 Ti 22 GiB，`DP=2`（同一路线）* | *2 并发* | *1,701.6 / 100.9* | ***3,405 / 175.3** · **3,692 / 169.9*** | *62.8 s（2,654 · 87.5×2）· 169.9 s（3,349 · 85.8×2）* | *20.89 GiB/卡 · ~103 GiB* | [README](routes/qwen3.8fn-sm75-dp-1gpu-strata/README.zh-CN.md) |
 | **`qwen3.8fn-sm75-dp-tp2-strata`** *（4 卡，`DP=2 × TP=2`）* | 4+（偶数）× 2080 Ti 22 GiB，`DP=N/2 × TP=2`（NVLink 配对，16K 预填充） | **N/2 并发** | **3,288.9 / 127.7** | **6,327 / 236.3** · **6,425 / 227.4** | **40.2 s**（4,240 · 109.8×2）· **101.6 s**（5,618 · 109.6×2） | 20.91 GiB/卡 · ~104 GiB | [README](routes/qwen3.8fn-sm75-dp-tp2-strata/README.zh-CN.md) |
 
+### Muse Glimmer 1.5 30B 稠密模型（`Q8_0` · `llama.cpp`）
+
+面向 [AtomicChat Muse-Glimmer-1.5-30B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF)（**Q8_0** 目标权重 + 融合 **Q8_0** 256K KV，可扩展至 384K GPU 视觉 / 512K CPU 视觉）、共享输出头 **Q8_0 DFlash2-7**、完整 **4.2 MP** GPU 视觉（`64–4096` 视觉 token）与上游 `--cache-disk` 跨重启 SSD 前缀缓存。
+
+| 路线 | GPU / 拓扑 | 并发 | 32K 代码 | 128K 代码 | 32K 文章 | 128K 文章 | 峰值显存 / 内存 | 详细指南 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
+| **`muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp`** | 双卡 2080 Ti 22 GiB，NVLink TP2（`U1024/B2048/D64`、GQA-16 融合 Q8 FA、GPU 视觉、`--cache-disk`） | 单请求 | **1,340.5 / 73.42** | **1,142.0 / 67.28** | **1,338.6 / 50.67** | **1,142.2 / 46.53** | 20.48 / 18.12 GiB · ≥32 GiB 内存 | [README](routes/muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp/README.zh-CN.md) |
+
 ### Qwen3.8-27B 稠密模型（`Q8_0` · `llama.cpp`）
 
 面向 [OrcaRouter Qwen3.8-27B-Uncensored GGUF](https://huggingface.co/orcarouter/Qwen3.8-27B-Uncensored-GGUF)（**Q8_0** 目标权重 + **Q8_0** 256K KV）、共享目标输出头的原版 [Inco Qwen3.8-27B-DFlash2 GGUF](https://huggingface.co/incoai/Qwen3.8-27B-DFlash2-GGUF)（**Q8_0**、3 个候选）、GPU 视觉（64–4096 视觉 token）与 GPU/RAM/SSD 自动分级持久化前缀缓存。
@@ -64,14 +72,14 @@
 | 引擎 | 上游锁定版本 | 补丁系列 | 构建产物 |
 | --- | --- | --- | --- |
 | **Strata**（`engines/strata/`） | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5)（引擎 `0.1.78`） | [9 个模块化补丁](engines/strata/patches/README.md)：NVLink TP2、SM75 CUDA/HC 内核、v2 多卡持久化、自动前缀、EPYC/NPS4 布局与生命周期、多副本 NUMA 共享 arena、`--kv-grow` 保护、Qwen4 `q4_lite` 与 SM75 Q8_0 | `build/strata/sm75/strata`、`build/strata/sm75-q4lite/strata`、`build/strata/vision-sm75/bin/strata-vision` |
-| **llama.cpp**（`engines/llama-cpp/`） | [`5aeac37a`](https://github.com/ggml-org/llama.cpp/tree/5aeac37a35b44fde4bdffaec9159f2fcb253b622)（2026-10-18） | [7 个模块化补丁](engines/llama-cpp/patches/README.md)：SM75 Q8 注意力、共享头 TP DFlash2、切分感知工作空间与对等拷贝、推测边界修正、懒初始化通信、DFlash 模式预留、自动分级持久化前缀缓存 | `build/llama-cpp/sm75-q8-persist/bin/llama-server` |
+| **llama.cpp**（`engines/llama-cpp/`） | [`5aeac37a`](https://github.com/ggml-org/llama.cpp/tree/5aeac37a35b44fde4bdffaec9159f2fcb253b622)（Qwen3.8-27B）· [`38eff1303`](https://github.com/ggml-org/llama.cpp/tree/38eff1303a14f3a2e8fd0f8a3258622b5d633299)（Muse Glimmer 1.5） | [7 个补丁（`5aeac37a`）](engines/llama-cpp/patches/README.md) · [5 个补丁（`38eff1303`）](engines/llama-cpp/patches-38eff1303/README.md)：SM75 Q8/GQA-16 注意力、MMVQ 阈值、共享头 TP DFlash2、SWA 预填充跳过、推测边界修正、懒初始化通信、SSD 持久化前缀缓存 | `build/llama-cpp/sm75-q8-persist/bin/llama-server`、`build/llama-cpp/sm75-muse-glimmer/bin/llama-server` |
 
 ## 假定环境
 
 | 项目 | 参考配置 |
 | --- | --- |
 | GPU | **22 GiB** RTX 2080 Ti（SM75）；`*-2gpu-tp2-*` 与 `*-dp-tp2-*` 需要 **NVLink**（`NV2`），`1gpu`、`dp-1gpu` 与层切分备选无需 NVLink。普通 11 GiB 2080 Ti 未经验证。 |
-| 内存 | **Qwen3.8-27B（`llama.cpp`）**：可用 ≥**14 GiB**；**Qwen4-35B-A3B（`Strata`）**：峰值约 54–57 GiB（**64 GiB 内存**可用，`dp-1gpu` 需 `/dev/shm` ≥40 GiB）；**Qwen3.8-Flash-Next（`Strata`）**：峰值约 103–113 GiB（建议 ≥128 GiB 内存，`dp-*` 需 `/dev/shm` ≥85 GiB）。 |
+| 内存 | **Qwen3.8-27B（`llama.cpp`）**：可用 ≥**14 GiB**；**Muse Glimmer 1.5 30B（`llama.cpp`）**：可用 ≥**32 GiB**（含 8 GiB `--cache-ram` 时约 38 GiB）；**Qwen4-35B-A3B（`Strata`）**：峰值约 54–57 GiB（**64 GiB 内存**可用，`dp-1gpu` 需 `/dev/shm` ≥40 GiB）；**Qwen3.8-Flash-Next（`Strata`）**：峰值约 103–113 GiB（建议 ≥128 GiB 内存，`dp-*` 需 `/dev/shm` ≥85 GiB）。 |
 | 系统与工具链 | Linux x86-64，CUDA **13.4**、GCC **15.2**、CMake **4.2+**、Ninja、OpenSSL 开发包（`libssl-dev`）、Python **3.10+**、NCCL **2.29.7**（可由 `.venv` wheel 或系统 NCCL 提供）。 |
 
 ## 部署
@@ -107,6 +115,7 @@ python3 -m venv .venv
 ```bash
 # 按指定路线构建：
 bash build.sh --route qwen4-35b-sm75-2gpu-tp2-strata
+bash build.sh --route muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp
 bash build.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp
 
 # 或按引擎构建：
@@ -130,8 +139,9 @@ bash launcher.sh                                                          # 交�
 bash launcher.sh --list                                                   # 列出全部路线、引擎与构建状态
 bash launcher.sh --route qwen4-35b-sm75-2gpu-tp2-strata --print-config
 bash launcher.sh --route qwen4-35b-sm75-2gpu-tp2-strata --gpu 0,1         # Strata Qwen4-35B TP2
-bash launcher.sh --route qwen3.8fn-sm75-2gpu-tp2-strata --gpu 0,1         # Strata Flash-Next TP2
-bash launcher.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp --gpu 2,3     # llama.cpp Qwen3.8-27B TP2
+bash launcher.sh --route qwen3.8fn-sm75-2gpu-tp2-strata --gpu 0,1               # Strata Flash-Next TP2
+bash launcher.sh --route muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp --gpu 2,3  # llama.cpp Muse Glimmer 1.5 TP2
+bash launcher.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp --gpu 2,3           # llama.cpp Qwen3.8-27B TP2
 ```
 
 每条路线也可独立运行 `bash routes/<route-id>/serve.sh`。**请以普通用户运行，不要使用 `sudo`。**
@@ -149,7 +159,7 @@ bash launcher.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp --gpu 2,3     # llam
 ## 共享能力
 
 - **启动前 GPU 占用保护（`GPU_PREFLIGHT=auto`）：** 启动前通过 `nvidia-smi`（显存占用 + `pmon` 计算/图形进程）检查全部目标 GPU；若占用超过 `GPU_BUSY_ABORT_MIB`（默认 `1536 MiB`），在加载权重前中止并输出 GPU 编号与占用进程。在 Strata 路线上（`VRAM_RESERVE_MIB=auto`），独享空闲显卡（`≤64 MiB` 且 0 进程）自动使用 `--vram-reserve-mib 256`，轻度桌面占用保留 `700 MiB`。设 `GPU_PREFLIGHT=off` 可跳过。
-- **按模型校验的 `MAX_CONTEXT` 覆盖：** 默认保持 `262144`（256K），按模型原生上下文上限做防御性校验（Flash-Next 与 Qwen3.8-27B 最高 `262144`，Qwen4-35B-A3B 最高 `1048576`）。
+- **按模型校验的 `MAX_CONTEXT` 覆盖：** 默认保持 `262144`（256K），按模型原生上下文上限做防御性校验（Flash-Next 与 Qwen3.8-27B 最高 `262144`，Qwen4-35B-A3B 与 Muse Glimmer 1.5 30B 最高 `1048576`）。
 - **自动持久化前缀缓存：** Strata（`v2` 原生会话，默认 `../strata-kv-caches`）与 `llama.cpp`（去重 SSD 分块，默认 `../llama-cpp-kv-caches/prefix-v1`）均支持跨重启自动前缀复用。
 - **统一视觉开关（`--vision off|cpu|gpu`）：** 在 Strata（`strata-vision`）与 `llama.cpp`（`--mmproj`）上均使用相同参数切换。
 - **EPYC/NPS4 CPU 布局（Strata）：** 检测到符合条件的单路四节点 EPYC 拓扑时自动启用分节点专家放置与专属 PID `numad` 租约（`CPU_NUMA_POLICY=auto`，设 `off` 可关闭）。
@@ -167,4 +177,4 @@ bash launcher.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp --gpu 2,3     # llam
 
 ## 上游与模型署名
 
-封装代码与补丁：[MIT](LICENSE)。上游 [Strata](https://github.com/Niko1221/Strata)（MIT）与 [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT）各自保留 `vendor/` 下的原始许可证。权重与草稿模型请从 OrcaRouter、Unsloth、RadixArk 与 Inco 单独下载，许可以对应模型页为准。
+封装代码与补丁：[MIT](LICENSE)。上游 [Strata](https://github.com/Niko1221/Strata)（MIT）与 [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT）各自保留 `vendor/` 下的原始许可证。权重与草稿模型请从 AtomicChat、OrcaRouter、Unsloth、RadixArk 与 Inco 单独下载，许可以对应模型页为准。

@@ -273,11 +273,13 @@ def build_status(root: Path) -> dict[str, bool]:
     strata_q4 = (root / "build/strata/sm75-q4lite/strata").is_file()
     strata_vis = (root / "build/strata/vision-sm75/bin/strata-vision").is_file()
     llama_srv = (root / "build/llama-cpp/sm75-q8-persist/bin/llama-server").is_file()
+    llama_muse = (root / "build/llama-cpp/sm75-muse-glimmer/bin/llama-server").is_file()
     return {
         "strata_flash_next_built": strata_fn,
         "strata_q4lite_built": strata_q4,
         "strata_vision_built": strata_vis,
         "llama_cpp_built": llama_srv,
+        "llama_cpp_muse_built": llama_muse,
         # Backwards-compatible aliases
         "engine_built": strata_fn,
         "engine_q4lite_built": strata_q4,

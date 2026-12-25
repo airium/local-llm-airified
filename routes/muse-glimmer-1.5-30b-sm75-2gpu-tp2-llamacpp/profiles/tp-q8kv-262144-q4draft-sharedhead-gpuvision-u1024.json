@@ -1,0 +1,9 @@
+{
+  "extends": "engines/llama-cpp/presets/muse-glimmer-1.5-30b-q8-sm75-base.json",
+  "ubatch": 1024,
+  "batch": 2048,
+  "draft_ubatch": 64,
+  "draft_quant": "Q4_0",
+  "draft_tokens": 7,
+  "persistent_cache": true
+}

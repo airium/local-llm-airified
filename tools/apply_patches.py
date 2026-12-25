@@ -92,6 +92,15 @@ def main() -> None:
                 continue
             found_any = True
             process_manifest(None, eng, None, check_only=options.check, allow_dirty=options.allow_dirty)
+        for rmanifest in sorted((Path(__file__).resolve().parents[1] / "routes").glob("*/upstream.json")):
+            _, manifest = load_manifest(rmanifest)
+            eng = infer_engine(manifest)
+            src = source_dir(manifest, engine=eng)
+            if not src.exists():
+                print(f"[{rmanifest.parent.name}] Skipping (vendor checkout not present at {src}).")
+                continue
+            found_any = True
+            process_manifest(str(rmanifest), eng, None, check_only=options.check, allow_dirty=options.allow_dirty)
         if not found_any:
             raise SystemExit("No vendor checkouts present; run tools/setup_sources.py first.")
         return

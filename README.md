@@ -61,6 +61,17 @@ Targets [OrcaRouter Qwen3.8-Flash-Next-Uncensored GGUF](https://huggingface.co/o
 | *`qwen3.8fn-sm75-dp-1gpu-strata` (2 GPUs, `--gpu 3,2`)* | *2× 2080 Ti 22 GiB, `DP=2` (same route)* | *2 req* | *1,701.6 / 100.9* | ***3,405 / 175.3** · **3,692 / 169.9*** | *62.8 s (2,654 · 87.5×2) · 169.9 s (3,349 · 85.8×2)* | *20.89 GiB/GPU · ~103 GiB* | [README](routes/qwen3.8fn-sm75-dp-1gpu-strata/README.md) |
 | **`qwen3.8fn-sm75-dp-tp2-strata`** *(4 GPUs, `DP=2 × TP=2`)* | 4+ (even) × 2080 Ti 22 GiB, `DP=N/2 × TP=2` (NVLink pairs, 16K prefill) | **N/2 req** | **3,288.9 / 127.7** | **6,327 / 236.3** · **6,425 / 227.4** | **40.2 s** (4,240 · 109.8×2) · **101.6 s** (5,618 · 109.6×2) | 20.91 GiB/GPU · ~104 GiB | [README](routes/qwen3.8fn-sm75-dp-tp2-strata/README.md) |
 
+### Muse Glimmer 1.5 30B Dense (`Q8_0` · `llama.cpp`)
+
+Targets [AtomicChat Muse-Glimmer-1.5-30B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF)
+(**Q8_0** target + fused **Q8_0** 256K KV, expandable to 384K GPU vision / 512K CPU vision) with
+shared-head **Q8_0 DFlash2-7**, full **4.2 MP** GPU vision (`64–4096` visual tokens), and upstream
+`--cache-disk` SSD prefix reuse.
+
+| Route | GPUs / Topology | Concurrency | 32K code | 128K code | 32K prose | 128K prose | Peak VRAM / RAM | Guide |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
+| **`muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp`** | 2× 2080 Ti 22 GiB, NVLink TP2 (`U1024/B2048/D64`, GQA-16 fused Q8 FA, GPU vision, `--cache-disk`) | 1 req | **1,340.5 / 73.42** | **1,142.0 / 67.28** | **1,338.6 / 50.67** | **1,142.2 / 46.53** | 20.48 / 18.12 GiB · ≥32 GiB RAM | [README](routes/muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp/README.md) |
+
 ### Qwen3.8-27B Dense (`Q8_0` · `llama.cpp`)
 
 Targets [OrcaRouter Qwen3.8-27B-Uncensored GGUF](https://huggingface.co/orcarouter/Qwen3.8-27B-Uncensored-GGUF)
@@ -82,14 +93,14 @@ README.
 | Engine | Upstream Pin | Patch Series | Build Outputs |
 | --- | --- | --- | --- |
 | **Strata** (`engines/strata/`) | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5) (engine `0.1.78`) | [9 modular patches](engines/strata/patches/README.md): NVLink TP2, SM75 CUDA/HC kernels, v2 multi-rank persistence, automatic prefixes, EPYC/NPS4 placement & lifecycle, multi-replica NUMA shared arena, `--kv-grow` guard, Qwen4 `q4_lite` & SM75 Q8_0 | `build/strata/sm75/strata`, `build/strata/sm75-q4lite/strata`, `build/strata/vision-sm75/bin/strata-vision` |
-| **llama.cpp** (`engines/llama-cpp/`) | [`5aeac37a`](https://github.com/ggml-org/llama.cpp/tree/5aeac37a35b44fde4bdffaec9159f2fcb253b622) (2026-10-18) | [7 modular patches](engines/llama-cpp/patches/README.md): SM75 Q8 attention, shared-head TP DFlash2, split-aware workspace & peer copy, speculative context-end, lazy TP collectives, DFlash mode reserve, automatic tiered persistent prefix cache | `build/llama-cpp/sm75-q8-persist/bin/llama-server` |
+| **llama.cpp** (`engines/llama-cpp/`) | [`5aeac37a`](https://github.com/ggml-org/llama.cpp/tree/5aeac37a35b44fde4bdffaec9159f2fcb253b622) (Qwen3.8-27B) · [`38eff1303`](https://github.com/ggml-org/llama.cpp/tree/38eff1303a14f3a2e8fd0f8a3258622b5d633299) (Muse Glimmer 1.5) | [7 patches (`5aeac37a`)](engines/llama-cpp/patches/README.md) · [5 patches (`38eff1303`)](engines/llama-cpp/patches-38eff1303/README.md): SM75 Q8/GQA-16 attention, MMVQ threshold, shared-head TP DFlash2, SWA prefill skip, speculative context-end, lazy collectives, persistent SSD caching | `build/llama-cpp/sm75-q8-persist/bin/llama-server`, `build/llama-cpp/sm75-muse-glimmer/bin/llama-server` |
 
 ## Assumed Environment
 
 | Item | Reference configuration |
 | --- | --- |
 | GPUs | **22 GiB** RTX 2080 Ti card(s), SM75; **NVLink** (`NV2`) for `*-2gpu-tp2-*` and `*-dp-tp2-*` (`1gpu`, `dp-1gpu`, and layer-split fallback profiles do not require NVLink). Ordinary 11 GiB 2080 Ti cards are not qualified. |
-| RAM | **Qwen3.8-27B (`llama.cpp`)**: ≥**14 GiB** available; **Qwen4-35B-A3B (`Strata`)**: ~54–57 GiB peak (practical on **64 GiB RAM**, ≥40 GiB `/dev/shm` for `dp-1gpu`); **Qwen3.8-Flash-Next (`Strata`)**: ~103–113 GiB peak (≥128 GiB RAM, ≥85 GiB `/dev/shm` for `dp-*`). |
+| RAM | **Qwen3.8-27B (`llama.cpp`)**: ≥**14 GiB** available; **Muse Glimmer 1.5 30B (`llama.cpp`)**: ≥**32 GiB** available (~38 GiB with 8 GiB `--cache-ram`); **Qwen4-35B-A3B (`Strata`)**: ~54–57 GiB peak (practical on **64 GiB RAM**, ≥40 GiB `/dev/shm` for `dp-1gpu`); **Qwen3.8-Flash-Next (`Strata`)**: ~103–113 GiB peak (≥128 GiB RAM, ≥85 GiB `/dev/shm` for `dp-*`). |
 | Host & toolchain | Linux x86-64, CUDA **13.4**, GCC **15.2**, CMake **4.2+**, Ninja, OpenSSL dev (`libssl-dev`), Python **3.10+**, NCCL **2.29.7** (provided via `.venv` wheel or system NCCL). |
 
 ## Setup
@@ -127,6 +138,7 @@ Build only what your chosen route needs, or build everything:
 ```bash
 # Build for one specific route:
 bash build.sh --route qwen4-35b-sm75-2gpu-tp2-strata
+bash build.sh --route muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp
 bash build.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp
 
 # Or build by engine:
@@ -154,8 +166,9 @@ bash launcher.sh                                                          # inte
 bash launcher.sh --list                                                   # list all routes, engines & build status
 bash launcher.sh --route qwen4-35b-sm75-2gpu-tp2-strata --print-config
 bash launcher.sh --route qwen4-35b-sm75-2gpu-tp2-strata --gpu 0,1         # Strata Qwen4-35B TP2
-bash launcher.sh --route qwen3.8fn-sm75-2gpu-tp2-strata --gpu 0,1         # Strata Flash-Next TP2
-bash launcher.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp --gpu 2,3     # llama.cpp Qwen3.8-27B TP2
+bash launcher.sh --route qwen3.8fn-sm75-2gpu-tp2-strata --gpu 0,1               # Strata Flash-Next TP2
+bash launcher.sh --route muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp --gpu 2,3  # llama.cpp Muse Glimmer 1.5 TP2
+bash launcher.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp --gpu 2,3           # llama.cpp Qwen3.8-27B TP2
 ```
 
 Every route also runs standalone via `bash routes/<route-id>/serve.sh`. **Run as your normal user,
@@ -183,7 +196,7 @@ Setting `CONFIG_FILE=/path/to/file.env` loads only that file for isolated experi
   desktop GPUs keep `700 MiB`. Set `GPU_PREFLIGHT=off` to bypass.
 - **Model-aware `MAX_CONTEXT` override:** Default stays `262144` (256K), validated defensively
   against each model's native context ceiling (`262144` for Flash-Next and Qwen3.8-27B; `1048576`
-  for Qwen4-35B-A3B).
+  for Qwen4-35B-A3B and Muse Glimmer 1.5 30B).
 - **Automatic persistent prefix caches:** Both Strata (`v2` native sessions under
   `../strata-kv-caches`) and `llama.cpp` (deduplicated SSD chunks under
   `../llama-cpp-kv-caches/prefix-v1`) reuse long prefixes across restarts automatically.
@@ -212,5 +225,5 @@ Multi-engine patch workflow, adding routes, experiment worktrees, tests, and dia
 
 Wrapper code and patches: [MIT](LICENSE). Upstream [Strata](https://github.com/Niko1221/Strata)
 (MIT) and [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) retain their respective licenses
-under `vendor/`. Download checkpoints and drafters separately from OrcaRouter, Unsloth,
+under `vendor/`. Download checkpoints and drafters separately from AtomicChat, OrcaRouter, Unsloth,
 RadixArk, and Inco; their model cards specify licensing.

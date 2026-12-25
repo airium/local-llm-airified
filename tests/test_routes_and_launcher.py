@@ -38,6 +38,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                 "qwen4-35b-sm75-2gpu-tp2-strata",
                 "qwen4-35b-sm75-1gpu-strata",
                 "qwen4-35b-sm75-dp-1gpu-strata",
+                "muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp",
                 "qwen3.8-27b-sm75-2gpu-tp2-llamacpp",
             ],
         )
@@ -57,6 +58,9 @@ class RouteRegistryAndLauncher(unittest.TestCase):
         self.assertEqual(by_id["qwen4-35b-sm75-1gpu-strata"]["geometry"], "q4_lite")
         self.assertEqual(by_id["qwen4-35b-sm75-dp-1gpu-strata"]["gpus"], "2+")
         self.assertEqual(by_id["qwen4-35b-sm75-dp-1gpu-strata"]["geometry"], "q4_lite")
+        self.assertEqual(by_id["muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp"]["engine"], "llama-cpp")
+        self.assertEqual(by_id["muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp"]["gpus"], 2)
+        self.assertTrue(by_id["muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp"]["has_custom_manifest"])
         self.assertEqual(by_id["qwen3.8-27b-sm75-2gpu-tp2-llamacpp"]["engine"], "llama-cpp")
         self.assertEqual(by_id["qwen3.8-27b-sm75-2gpu-tp2-llamacpp"]["gpus"], 2)
         self.assertEqual(
@@ -100,6 +104,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
         self.assertIn("qwen4-35b-sm75-2gpu-tp2-strata", res.stdout)
         self.assertIn("qwen4-35b-sm75-1gpu-strata", res.stdout)
         self.assertIn("qwen4-35b-sm75-dp-1gpu-strata", res.stdout)
+        self.assertIn("muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp", res.stdout)
         self.assertIn("qwen3.8-27b-sm75-2gpu-tp2-llamacpp", res.stdout)
 
         res_json = subprocess.run(
@@ -117,6 +122,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                 "qwen4-35b-sm75-2gpu-tp2-strata",
                 "qwen4-35b-sm75-1gpu-strata",
                 "qwen4-35b-sm75-dp-1gpu-strata",
+                "muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp",
                 "qwen3.8-27b-sm75-2gpu-tp2-llamacpp",
             ],
         )

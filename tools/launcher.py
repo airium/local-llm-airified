@@ -70,7 +70,8 @@ def format_route_list(root: Path, routes: list[dict]) -> str:
         f"  Strata (flash_next) : {'ready (build/strata/sm75/strata)' if status['strata_flash_next_built'] else 'missing (run: bash build.sh --engine strata --geometry flash_next)'}",
         f"  Strata (q4_lite)    : {'ready (build/strata/sm75-q4lite/strata)' if status['strata_q4lite_built'] else 'missing (run: bash build.sh --engine strata --geometry q4_lite)'}",
         f"  Strata vision       : {'ready (build/strata/vision-sm75/bin/strata-vision)' if status['strata_vision_built'] else 'missing (run: bash build-vision.sh)'}",
-        f"  llama.cpp           : {'ready (build/llama-cpp/sm75-q8-persist/bin/llama-server)' if status['llama_cpp_built'] else 'missing (run: bash build.sh --engine llama-cpp)'}",
+        f"  llama.cpp (Qwen3.8) : {'ready (build/llama-cpp/sm75-q8-persist/bin/llama-server)' if status['llama_cpp_built'] else 'missing (run: bash build.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp)'}",
+        f"  llama.cpp (Muse1.5) : {'ready (build/llama-cpp/sm75-muse-glimmer/bin/llama-server)' if status['llama_cpp_muse_built'] else 'missing (run: bash build.sh --route muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp)'}",
         "",
     ]
     for route in routes:

@@ -1,0 +1,113 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index f554d7ff6..050a40f42 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -2394,7 +2394,7 @@ private:
+         return true;
+     }
+ 
+-    bool process_token(completion_token_output & result, server_slot & slot) {
++    bool process_token(completion_token_output & result, server_slot & slot, size_t n_pending_tokens = 0) {
+         // remember which tokens were sampled - used for repetition penalties during sampling
+         const std::string token_str = result.text_to_send;
+         slot.sampled = result.tok;
+@@ -2444,8 +2444,11 @@ private:
+             slot.has_next_token = true;
+         }
+ 
+-        // if context shifting is disabled, make sure that we don't run out of context
+-        if (!params_base.ctx_shift && slot.prompt.n_tokens() + 1 >= slot.n_ctx) {
++        // Accepted speculative tokens can be cached before they are emitted.
++        const size_t n_prompt_cached = slot.prompt.n_tokens();
++        GGML_ASSERT(n_pending_tokens <= n_prompt_cached);
++        const size_t n_prompt_emitted = n_prompt_cached - n_pending_tokens;
++        if (!params_base.ctx_shift && n_prompt_emitted + 1 >= (size_t) slot.n_ctx) {
+             slot.truncated      = true;
+             slot.stop           = STOP_TYPE_LIMIT_CONTEXT;
+             slot.has_next_token = false;
+@@ -5086,15 +5089,67 @@ private:
+             has_output |= batch.tokens[i].output;
+         }
+ 
++        // For all-SWA DFlash drafters, prompt batches well before the sliding window cannot affect
++        // any checkpoint or generation; skip both D2H layer-input extraction and draft KV injection.
++        bool skip_dflash_swa = false;
++        {
++            static const bool swa_skip_enabled = [] {
++                const char * v = std::getenv("LLAMA_DFLASH_SWA_PREFILL_SKIP");
++                return v && std::atoi(v) == 1;
++            }();
++            if (swa_skip_enabled && spec && model_dft && !has_output && !batch.has_embd()) {
++                const int32_t n_swa_dft = llama_model_n_swa(model_dft);
++                if (n_swa_dft > 1 && llama_model_n_layer(model_dft) == llama_model_n_layer_swa(model_dft)) {
++                    const int32_t margin = n_swa_dft + (int32_t) llama_n_ubatch(ctx_tgt) + 64;
++                    bool all_far = batch.view.size() > 0;
++                    for (int i = off; i < off + batch.view.size() && all_far; ++i) {
++                        const auto * s = get_slot_by_id(batch.tokens[i].id_slot);
++                        if (!s || s->state != SLOT_STATE_PROCESSING_PROMPT || !s->task) {
++                            all_far = false;
++                            break;
++                        }
++                        const int32_t cur_end = s->prompt.n_tokens();
++                        const int32_t total   = s->task->n_tokens();
++                        if (total - cur_end <= margin) {
++                            all_far = false;
++                            break;
++                        }
++                        if (s->n_tokens_split >= 0 && s->n_tokens_split - cur_end <= margin) {
++                            all_far = false;
++                            break;
++                        }
++                        if (s->task->n_tokens_shared > 0 && s->task->n_tokens_shared - cur_end <= margin) {
++                            all_far = false;
++                            break;
++                        }
++                        const auto & spans = s->task->params.message_spans;
++                        for (int32_t p = cur_end; p <= cur_end + margin && p < total; ++p) {
++                            if (spans.is_user_start(p)) {
++                                all_far = false;
++                                break;
++                            }
++                        }
++                    }
++                    skip_dflash_swa = all_far;
++                }
++            }
++        }
++
+         // yield to the queue, so we can still handle metrics tasks while decoding
+         // note: the sync is done here too, so that the wait is also covered by the yield
+         int ret = 0;
++        if (skip_dflash_swa) {
++            llama_set_embeddings_layer_inp_skip(ctx_tgt, true);
++        }
+         queue_tasks.yield_to_queue([&]() {
+             ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
+             if (ret == 0 && has_output) {
+                 llama_synchronize(ctx_tgt);
+             }
+         });
++        if (skip_dflash_swa) {
++            llama_set_embeddings_layer_inp_skip(ctx_tgt, false);
++        }
+ 
+         if (ret != 0) {
+             // a failing batch is retried in halves, so with a single token the one at `off` is the one that cannot
+@@ -5164,7 +5219,7 @@ private:
+         // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
+         //       for now, always re-evaluate for simplicity
+         //       ref: https://github.com/ggml-org/llama.cpp/pull/22728#issuecomment-4400925384
+-        if (spec) {
++        if (spec && !skip_dflash_swa) {
+             bool ok = true;
+             queue_tasks.yield_to_queue([&]() {
+                 ok = common_speculative_process(spec.get(), batch.view);
+@@ -5459,7 +5514,7 @@ private:
+ 
+                 slot.stats.n_gen += 1;
+ 
+-                if (!process_token(result, slot)) {
++                if (!process_token(result, slot, ids.size() - i - 1)) {
+                     slot.print_timings();
+                     send_final_response(slot);
+                     slot.release();

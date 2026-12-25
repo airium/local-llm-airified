@@ -1,0 +1,21 @@
+{
+  "engine": "llama-cpp",
+  "url": "https://github.com/ggml-org/llama.cpp.git",
+  "revision": "38eff1303a14f3a2e8fd0f8a3258622b5d633299",
+  "commit_date": "2026-12-24T16:55:48+01:00",
+  "path": "vendor/llama.cpp-muse-glimmer",
+  "patches": [
+    "engines/llama-cpp/patches-38eff1303/01-tp-workspace-peer-and-lazy-comm.patch",
+    "engines/llama-cpp/patches-38eff1303/02-tp-shared-dflash-and-swa-skip.patch",
+    "engines/llama-cpp/patches-38eff1303/03-server-swa-skip-and-context-end.patch",
+    "engines/llama-cpp/patches-38eff1303/04-sm75-mmvq-threshold.patch",
+    "engines/llama-cpp/patches-38eff1303/05-sm75-d128-fattn-q8-gqa16.patch"
+  ],
+  "dependencies": [],
+  "build": {
+    "cuda_architectures": "75-real",
+    "fa_quants": "q8_0-q8_0;f16-f16",
+    "default_build_dir": "build/llama-cpp/sm75-muse-glimmer"
+  },
+  "status": "Pinned llama.cpp 38eff1303 for Muse Glimmer 1.5 30B (muse_glimmer + draft-dflash2 + upstream --cache-disk): five qualified SM75/TP2/GQA-16/DFlash2 patches."
+}

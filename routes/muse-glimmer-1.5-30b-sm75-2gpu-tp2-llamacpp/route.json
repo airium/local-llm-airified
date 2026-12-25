@@ -1,0 +1,15 @@
+{
+  "id": "muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp",
+  "engine": "llama-cpp",
+  "title": "2× 2080 Ti NVLink (TP2 · Muse Glimmer 1.5 30B Q8_0 · llama.cpp)",
+  "model": "Muse Glimmer 1.5 30B Q8_0 (AtomicChat Uncensored GGUF)",
+  "geometry": "llama_cpp_muse_glimmer",
+  "max_context": 1048576,
+  "hardware": "2× RTX 2080 Ti 22 GiB NVLink (SM75), >= 32 GiB RAM (38 GiB with 8 GiB prompt cache)",
+  "gpus": 2,
+  "concurrency": "Single-stream",
+  "order": 75,
+  "default_profile": "tp-q8kv-262144-q8draft-sharedhead-gpuvision-u1024",
+  "default_gpu_devices": "2,3",
+  "summary": "Dense 30B Q8_0 target + fused Q8_0 KV (256K default, up to 384K GPU vision / 512K CPU vision) + shared-head Q8_0 DFlash2-7 + GPU vision + persistent SSD prefix cache."
+}

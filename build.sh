@@ -121,6 +121,14 @@ case "$ENGINE" in
       built_any=1
       run_llama_cpp
     fi
+    for rmanifest in "${ROOT}"/routes/*/upstream.json; do
+      [[ -f "$rmanifest" ]] || continue
+      rsrc=$("$PYTHON_BIN" "${ROOT}/tools/source_config.py" --manifest "$rmanifest" 2>/dev/null || true)
+      if [[ -n "$rsrc" && -d "$rsrc" ]]; then
+        built_any=1
+        UPSTREAM_MANIFEST="$rmanifest" run_llama_cpp
+      fi
+    done
     if [[ "$built_any" == 0 ]]; then
       echo "build.sh: no vendor checkouts found under vendor/; run python3 tools/setup_sources.py first" >&2
       exit 1

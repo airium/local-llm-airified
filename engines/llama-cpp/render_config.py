@@ -240,8 +240,11 @@ def main() -> None:
         "--verbosity", str(verbosity),
         "--threads", str(cpu_threads),
         "--threads-batch", str(cpu_threads),
-        "--reasoning", reasoning,
     ])
+    if profile.get("jinja", False):
+        cmd.append("--jinja")
+    if reasoning and reasoning.lower() != "auto":
+        cmd.extend(["--reasoning", reasoning])
 
     target_overrides = os.environ.get("TARGET_TENSOR_OVERRIDES", profile.get("target_tensor_overrides", "")).strip()
     if target_overrides:
@@ -259,8 +262,9 @@ def main() -> None:
             cmd.append("--no-mmproj-offload")
 
     if draft_enabled:
+        draft_model_flag = str(profile.get("draft_model_flag", "--model-draft"))
         cmd.extend([
-            "--model-draft", draft_model,
+            draft_model_flag, draft_model,
             "--spec-type", spec_type,
             "--spec-draft-n-max", str(draft_tokens),
             "--spec-draft-p-min", "0",
@@ -277,21 +281,36 @@ def main() -> None:
 
     kv_cache_dir = None
     if persistent_cache:
-        kv_cache_dir = resolve_path("KV_CACHE_DIR", "../llama-cpp-kv-caches/prefix-v1")
-        kv_ram = parse_int("KV_CACHE_RAM_MIB", os.environ.get("KV_CACHE_RAM_MIB") or "512", minimum=0)
-        kv_max = parse_int("KV_CACHE_MAX_MIB", os.environ.get("KV_CACHE_MAX_MIB") or "163840", minimum=1)
-        kv_target = parse_int("KV_CACHE_TARGET_MIB", os.environ.get("KV_CACHE_TARGET_MIB") or "131072", minimum=1)
-        kv_min_free = parse_int("KV_CACHE_MIN_FREE_MIB", os.environ.get("KV_CACHE_MIN_FREE_MIB") or "16384", minimum=0)
-        if kv_target > kv_max:
-            raise SystemExit(f"KV_CACHE_TARGET_MIB ({kv_target}) must not exceed KV_CACHE_MAX_MIB ({kv_max})")
-        cmd.extend([
-            "--slots",
-            "--cache-dir", kv_cache_dir,
-            "--cache-ram", str(kv_ram),
-            "--cache-dir-max", str(kv_max),
-            "--cache-dir-target", str(kv_target),
-            "--cache-dir-min-free", str(kv_min_free),
-        ])
+        cache_mode = str(profile.get("cache_disk_mode", "airified")).strip().lower()
+        default_cache_dir = str(profile.get("kv_cache_dir", "../llama-cpp-kv-caches/prefix-v1"))
+        kv_cache_dir = resolve_path("KV_CACHE_DIR", default_cache_dir)
+        default_ram = str(profile.get("kv_cache_ram_mib", 512))
+        kv_ram = parse_int("KV_CACHE_RAM_MIB", os.environ.get("KV_CACHE_RAM_MIB") or default_ram, minimum=0)
+        if cache_mode == "upstream":
+            default_max = str(profile.get("kv_cache_max_mib", 32768))
+            default_min_tok = str(profile.get("kv_cache_min_tokens", 1024))
+            kv_max = parse_int("KV_CACHE_MAX_MIB", os.environ.get("KV_CACHE_MAX_MIB") or default_max, minimum=1)
+            kv_min_tok = parse_int("KV_CACHE_MIN_TOKENS", os.environ.get("KV_CACHE_MIN_TOKENS") or default_min_tok, minimum=0)
+            cmd.extend([
+                "--cache-ram", str(kv_ram),
+                "--cache-disk", kv_cache_dir,
+                "--cache-disk-max-size", str(kv_max),
+                "--cache-disk-min-tokens", str(kv_min_tok),
+            ])
+        else:
+            kv_max = parse_int("KV_CACHE_MAX_MIB", os.environ.get("KV_CACHE_MAX_MIB") or "163840", minimum=1)
+            kv_target = parse_int("KV_CACHE_TARGET_MIB", os.environ.get("KV_CACHE_TARGET_MIB") or "131072", minimum=1)
+            kv_min_free = parse_int("KV_CACHE_MIN_FREE_MIB", os.environ.get("KV_CACHE_MIN_FREE_MIB") or "16384", minimum=0)
+            if kv_target > kv_max:
+                raise SystemExit(f"KV_CACHE_TARGET_MIB ({kv_target}) must not exceed KV_CACHE_MAX_MIB ({kv_max})")
+            cmd.extend([
+                "--slots",
+                "--cache-dir", kv_cache_dir,
+                "--cache-ram", str(kv_ram),
+                "--cache-dir-max", str(kv_max),
+                "--cache-dir-target", str(kv_target),
+                "--cache-dir-min-free", str(kv_min_free),
+            ])
 
     env: dict[str, str] = {
         "CUDA_VISIBLE_DEVICES": ",".join(str(g) for g in gpu_list),
@@ -306,7 +325,7 @@ def main() -> None:
     for k, v in (profile.get("environment") or {}).items():
         env[str(k)] = str(v)
     for k, v in os.environ.items():
-        if k in ("GGML_META_ASYNC_BROADCAST", "GGML_META_LAZY_COMM", "LLAMA_DFLASH_MODE_RESERVE") or k.startswith("GGML_CUDA_SM75_"):
+        if k in ("GGML_META_ASYNC_BROADCAST", "GGML_META_LAZY_COMM", "LLAMA_DFLASH_MODE_RESERVE", "LLAMA_DFLASH_SWA_PREFILL_SKIP") or k.startswith("GGML_CUDA_SM75_"):
             env[k] = v
 
     preflight_mode = (os.environ.get("GPU_PREFLIGHT") or "auto").strip().lower() or "auto"

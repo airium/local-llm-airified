@@ -1,0 +1,279 @@
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index c91ab11c3..1ac9a180f 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1089,9 +1089,16 @@ protected:
+         const int32_t n_swa_dft = llama_model_n_swa(model_dft);
+ 
+         {
+-            const bool is_swa_bounded = n_swa_dft > 1 && llama_model_meta_val_str(model_dft, "dflash.hyper_connection.count", nullptr, 0) >= 0;
++            static const bool all_swa_opt = [] {
++                const char * v = std::getenv("LLAMA_DFLASH_SWA_PREFILL_SKIP");
++                return v && std::atoi(v) == 1;
++            }();
++            const bool is_all_swa = n_swa_dft > 1 && llama_model_n_layer(model_dft) == llama_model_n_layer_swa(model_dft);
++            const bool is_swa_bounded = n_swa_dft > 1 && (
++                    llama_model_meta_val_str(model_dft, "dflash.hyper_connection.count", nullptr, 0) >= 0 ||
++                    (all_swa_opt && is_all_swa));
+             if (is_swa_bounded) {
+-                GGML_ASSERT(llama_model_n_layer(model_dft) == llama_model_n_layer_swa(model_dft));
++                GGML_ASSERT(is_all_swa);
+                 swa_bound = n_swa_dft - 1 + (int32_t) llama_n_rs_seq(ctx_tgt);
+             }
+         }
+@@ -1267,7 +1274,7 @@ public:
+                         (int64_t) pos_max - (int64_t) batch_in.tokens[i_batch_beg[seq_id] + start_offset - 1].pos[0] < swa_bound) {
+                     --start_offset;
+                 }
+-                if (start_offset > 0) {
++                if (start_offset < n_rows) {
+                     const llama_pos p_first = batch_in.tokens[i_batch_beg[seq_id] + start_offset].pos[0];
+                     const llama_pos p_last  = llama_memory_seq_pos_max(llama_get_memory(ctx_dft), seq_id);
+                     if (p_last >= 0 && p_first != p_last + 1) {
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index d24aa1adb..de90e866f 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -17,6 +17,7 @@
+ #include <algorithm>
+ #include <cinttypes>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
+ #include <limits>
+ #include <stdexcept>
+@@ -27,6 +28,12 @@
+ // llama_context
+ //
+ 
++static bool llama_dflash_mode_reserve(const llama_model & model) {
++    const char * enabled = std::getenv("LLAMA_DFLASH_MODE_RESERVE");
++    return enabled && std::atoi(enabled) == 1 && model.arch == LLM_ARCH_DFLASH &&
++        model.dflash_selector_hidden && model.fc && model.hparams.dflash_block_size > 0 && !model.no_alloc();
++}
++
+ // check that each folded weight in the graph gets its Hadamard transform, and each latent lookup gets the inverse
+ // without this check, an arch that skips the transform helpers loads and computes wrong results
+ static void llama_verify_hadamard_graph(
+@@ -230,6 +237,7 @@ llama_context::llama_context(
+     cparams.embeddings_layer_inp.resize(hparams.n_layer() + 1, false);
+     cparams.embeddings_layer_inp_dev  = false;
+     cparams.embeddings_layer_inp_attn = false;
++    cparams.embeddings_layer_inp_skip = false;
+     cparams.embeddings_nextn_dev      = false;
+     cparams.ctx_state_src             = nullptr;
+     embd_layer_inp.resize(hparams.n_layer() + 1);
+@@ -524,19 +532,40 @@ llama_context::llama_context(
+             backends.emplace_back(backend);
+         }
+ 
+-        // tensors of ctx_other (e.g. a shared KV cache) can be on devices that this model does not use
+-        if (cparams.ctx_other) {
+-            for (const auto & dev_other : llama_get_model(cparams.ctx_other)->devices) {
+-                const bool found = std::any_of(model.devices.begin(), model.devices.end(),
+-                        [&](const llama_device & dev) { return dev.dev == dev_other.dev; });
+-                if (found) {
+-                    continue;
++        // tensors of ctx_other (e.g. a shared KV cache or TP head/embeddings) can be on devices that this model does not use
++        auto init_backend = [&](ggml_backend_dev_t dev) {
++            if (!dev) {
++                return;
++            }
++            for (const auto & backend : backends) {
++                if (ggml_backend_get_device(backend.get()) == dev) {
++                    return;
+                 }
+-                ggml_backend_t backend = ggml_backend_dev_init(dev_other.dev, nullptr);
+-                if (backend == nullptr) {
+-                    throw std::runtime_error(format("failed to initialize %s backend", ggml_backend_dev_name(dev_other.dev)));
++            }
++            ggml_backend_t backend = ggml_backend_dev_init(dev, nullptr);
++            if (backend == nullptr) {
++                throw std::runtime_error(format("failed to initialize %s backend", ggml_backend_dev_name(dev)));
++            }
++            backends.emplace_back(backend);
++        };
++        if (cparams.ctx_other) {
++            const auto * other = llama_get_model(cparams.ctx_other);
++            for (const auto & dev_other : other->devices) {
++                init_backend(dev_other.dev);
++            }
++            auto init_tensor_backend = [&](const ggml_tensor * tensor) {
++                if (tensor && tensor->buffer) {
++                    auto dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(tensor->buffer));
++                    if (dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++                        init_backend(dev);
++                    }
+                 }
+-                backends.emplace_back(backend);
++            };
++            if (!model.tok_embd) {
++                init_tensor_backend(other->tok_embd);
++            }
++            if (!model.output) {
++                init_tensor_backend(other->output);
+             }
+         }
+ 
+@@ -1178,6 +1207,15 @@ void llama_context::sched_reserve() {
+         n_input_tensors_tg = this->n_input_tensors;
+     }
+ 
++    if (llama_dflash_mode_reserve(model)) {
++        auto * gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(), false, nullptr, true);
++        if (!gf) {
++            throw std::runtime_error("failed to reserve DFlash feature injection graph");
++        }
++        LLAMA_LOG_INFO("%s: DFlash reservation only: generation <= %u positions per sequence, feature injection = %u tokens; microbatch unchanged\n",
++            __func__, model.hparams.dflash_block_size, n_tokens);
++    }
++
+     // reserve again with pp graph to avoid ggml-alloc reallocations during inference
+     {
+         // TODO: the worst case graph is not always reached for `n_seqs > 1`
+@@ -1792,6 +1830,10 @@ bool llama_context::set_embeddings_layer_inp_attn(bool value) {
+     return true;
+ }
+ 
++void llama_context::set_embeddings_layer_inp_skip(bool value) {
++    cparams.embeddings_layer_inp_skip = value;
++}
++
+ void llama_context::set_embeddings_layer_inp_dev(bool value) {
+     LLAMA_LOG_DEBUG("%s: value = %d\n", __func__, value);
+ 
+@@ -3198,7 +3240,7 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
+ 
+ bool llama_context::extract_layer_inputs(const llm_graph_result * res, size_t token_offset, size_t n_tokens) {
+     bool extracted = false;
+-    if (cparams.embeddings_layer_inp_dev) {
++    if (cparams.embeddings_layer_inp_dev || cparams.embeddings_layer_inp_skip) {
+         return extracted;
+     }
+     for (uint32_t il = 0; il < cparams.embeddings_layer_inp.size(); ++il) {
+@@ -3415,7 +3457,11 @@ static void ubatch_prepare_reserve(
+ }
+ 
+ ggml_cgraph * llama_context::graph_reserve(
+-        uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const llama_memory_context_i * mctx, bool split_only, size_t * sizes) {
++        uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const llama_memory_context_i * mctx, bool split_only, size_t * sizes, bool embd_input) {
++    if (llama_dflash_mode_reserve(model) && !embd_input) {
++        n_tokens = (uint32_t) std::min<uint64_t>(n_tokens, (uint64_t) model.hparams.dflash_block_size * n_seqs);
++        n_outputs = std::min(n_outputs, n_tokens);
++    }
+     LLAMA_LOG_DEBUG("%s: reserving a graph for ubatch with n_tokens = %4u, n_seqs = %2u, n_outputs = %4u\n", __func__, n_tokens, n_seqs, n_outputs);
+     GGML_ASSERT(n_outputs >= 1);
+ 
+@@ -3441,6 +3487,18 @@ ggml_cgraph * llama_context::graph_reserve(
+     llama_batch_allocr balloc(model.hparams.n_pos_per_embd());
+     llama_ubatch ubatch = balloc.ubatch_reserve(n_tokens/n_seqs, n_seqs);
+ 
++    std::vector<float> embd_placeholder;
++    if (embd_input) {
++        GGML_ASSERT(llama_dflash_mode_reserve(model));
++        const int64_t width = model.fc->ne[0];
++        if (width <= 0 || (uint64_t) n_tokens > SIZE_MAX / sizeof(float) / (uint64_t) width) {
++            throw std::runtime_error("invalid DFlash feature reserve shape");
++        }
++        embd_placeholder.resize((size_t) width * n_tokens);
++        ubatch.token = nullptr;
++        ubatch.embd = embd_placeholder.data();
++    }
++
+     ubatch_prepare_reserve(ubatch, n_outputs, sampling.samplers, cparams.n_outputs_max_per_seq);
+ 
+     auto * res = gf_res_reserve.get();
+@@ -3678,6 +3736,16 @@ llm_graph_cb llama_context::graph_get_cb() const {
+             ggml_set_name(cur, name);
+         }
+ 
++        if (strcmp(name, "dflash_logits_gather") == 0) {
++            for (const auto & backend : backends) {
++                if (ggml_backend_get_device(backend.get()) == model.dev_layer(0) &&
++                        ggml_backend_supports_op(backend.get(), cur)) {
++                    ggml_backend_sched_set_tensor_backend(sched.get(), cur, backend.get());
++                    break;
++                }
++            }
++        }
++
+         // - norm may be automatically assigned to the backend of the previous layer, increasing data transfer between backends
+         // - force the last op of the layer on the specified backend to avoid running it on the backend of the next layer due to scheduling
+         // FIXME: fix in ggml_backend_sched
+@@ -5264,6 +5332,10 @@ bool llama_set_embeddings_layer_inp_attn(llama_context * ctx, bool value) {
+     return ctx->set_embeddings_layer_inp_attn(value);
+ }
+ 
++void llama_set_embeddings_layer_inp_skip(llama_context * ctx, bool value) {
++    ctx->set_embeddings_layer_inp_skip(value);
++}
++
+ void llama_set_embeddings_layer_inp_dev(llama_context * ctx, bool value) {
+     ctx->set_embeddings_layer_inp_dev(value);
+ }
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 3a6bb23ae..254ed8e54 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -128,6 +128,7 @@ struct llama_context {
+     void set_embeddings_layer_inp(uint32_t lid, bool enable);
+     void set_embeddings_layer_inp_dev(bool value);
+     bool set_embeddings_layer_inp_attn(bool value);
++    void set_embeddings_layer_inp_skip(bool value);
+ 
+     // whether decode accepts entries whose embd is a row of ctx_other's layer input device buffer
+     bool supports_embd_row() const;
+@@ -295,7 +296,7 @@ public:
+ 
+     // reserve a graph with a dummy ubatch of the specified size
+     ggml_cgraph * graph_reserve(
+-        uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const llama_memory_context_i * mctx, bool split_only = false, size_t * sizes = nullptr);
++        uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const llama_memory_context_i * mctx, bool split_only = false, size_t * sizes = nullptr, bool embd_input = false);
+ 
+     bool set_sampler(llama_seq_id seq_id, llama_sampler * sampler);
+ 
+diff --git a/src/llama-cparams.h b/src/llama-cparams.h
+index 6248fc324..89090c9c5 100644
+--- a/src/llama-cparams.h
++++ b/src/llama-cparams.h
+@@ -70,6 +70,7 @@ struct llama_cparams {
+     std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
+     bool embeddings_layer_inp_dev;  // write enabled layer inputs to a device buffer instead of host
+     bool embeddings_layer_inp_attn; // extract the input of the layer's attention instead of the layer input
++    bool embeddings_layer_inp_skip; // temporarily skip D2H layer-input extraction without rebuilding graphs
+     bool embeddings_nextn_dev;      // write the unmasked h_nextn rows to a device buffer instead of host, see llama_set_embeddings_nextn_dev()
+ 
+     enum llama_context_type ctx_type;
+diff --git a/src/llama-ext.h b/src/llama-ext.h
+index a7f7585c0..dc43406ff 100644
+--- a/src/llama-ext.h
++++ b/src/llama-ext.h
+@@ -52,6 +52,8 @@ LLAMA_API bool llama_uses_kv_rows(const struct llama_context * ctx);
+ // instead of the layer input. Returns false if the model has no such tap (only hyper-connection models do).
+ LLAMA_API bool llama_set_embeddings_layer_inp_attn(struct llama_context * ctx, bool value);
+ 
++LLAMA_API void llama_set_embeddings_layer_inp_skip(struct llama_context * ctx, bool value);
++
+ // Reserve a new compute graph. It is valid until the next call to llama_graph_reserve.
+ LLAMA_API struct ggml_cgraph * llama_graph_reserve(
+         struct llama_context * ctx,
+diff --git a/src/models/dflash2.cpp b/src/models/dflash2.cpp
+index 66cb1c179..970f86be6 100644
+--- a/src/models/dflash2.cpp
++++ b/src/models/dflash2.cpp
+@@ -220,5 +220,15 @@ llama_model_dflash::graph_dflash2::graph_dflash2(const llm_graph_params & params
+ 
+     build_logits(cur);
+ 
++    auto * output = get_lm_head(*this, model);
++    if (output && output->buffer) {
++        const auto output_dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(output->buffer));
++        if (output_dev && ggml_backend_dev_type(output_dev) == GGML_BACKEND_DEVICE_TYPE_META) {
++            // Candidate selection needs complete vocabulary rows, not TP slices.
++            res->t_logits = ggml_dup(ctx0, res->t_logits);
++            cb(res->t_logits, "dflash_logits_gather", -1);
++        }
++    }
++
+     build_dflash2_selector(*this, model, inp_tokens);
+ }

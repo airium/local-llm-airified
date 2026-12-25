@@ -11,6 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 ROUTE_ID = "qwen3.8-27b-sm75-2gpu-tp2-llamacpp"
+MUSE_ROUTE_ID = "muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp"
 BUILD_SCRIPT = ROOT / "engines/llama-cpp/build.sh"
 TARGETS = ("llama-server", "llama-fit-params", "llama-quantize", "llama-bench")
 
@@ -208,6 +209,107 @@ class LlamaCppRouteTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(r_bypass.returncode, 0, r_bypass.stderr)
+
+    def test_muse_glimmer_route_profiles_and_context_bounds(self):
+        with tempfile.TemporaryDirectory() as temp:
+            env = self._clean_env()
+            env.update(
+                CONFIG_FILE="/dev/null",
+                PYTHON_BIN=sys.executable,
+                RUNTIME_DIR=str(Path(temp) / "rt"),
+                GPU_PREFLIGHT="off",
+            )
+            res = subprocess.run(
+                ["bash", str(ROOT / "launcher.sh"), "--route", MUSE_ROUTE_ID, "--print-config"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            cfg = json.loads(res.stdout)
+            self.assertEqual(cfg["engine"], "llama-cpp")
+            self.assertEqual(cfg["gpu"], [2, 3])
+            cmd = cfg["command"]
+            self.assertTrue(cmd[0].endswith("build/llama-cpp/sm75-muse-glimmer/bin/llama-server"))
+            self.assertIn("--jinja", cmd)
+            self.assertNotIn("--reasoning", cmd)
+            self.assertIn("--spec-draft-model", cmd)
+            self.assertEqual(cmd[cmd.index("--spec-type") + 1], "draft-dflash2")
+            self.assertEqual(cmd[cmd.index("--spec-draft-n-max") + 1], "7")
+            self.assertEqual(cmd[cmd.index("--spec-draft-n-ubatch") + 1], "64")
+            self.assertIn("--cache-disk", cmd)
+            self.assertNotIn("--cache-dir", cmd)
+            self.assertEqual(cmd[cmd.index("--cache-ram") + 1], "8192")
+            self.assertEqual(cfg["environment"]["LLAMA_DFLASH_SWA_PREFILL_SKIP"], "1")
+            self.assertEqual(cfg["environment"]["GGML_CUDA_SM75_MMVQ_MAX_N"], "4")
+            self.assertEqual(cfg["environment"]["GGML_CUDA_SM75_FA_D128_OPT"], "1")
+            self.assertEqual(cfg["environment"]["GGML_CUDA_SM75_FA_Q8_D128"], "1")
+            self.assertEqual(cfg["environment"]["GGML_CUDA_SM75_FA_Q8_D128_MAX_Q"], "64")
+
+            # Accepts 393216 and 524288 (up to 1048576 native context) and rejects > 1048576
+            r_512k = subprocess.run(
+                [
+                    "bash", str(ROOT / "launcher.sh"), "--route", MUSE_ROUTE_ID,
+                    "--max-context", "524288", "--vision", "cpu", "--print-config",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_512k.returncode, 0, r_512k.stderr)
+            c_512k = json.loads(r_512k.stdout)
+            self.assertEqual(c_512k["command"][c_512k["command"].index("--ctx-size") + 1], "524288")
+            self.assertIn("--no-mmproj-offload", c_512k["command"])
+
+            r_over = subprocess.run(
+                ["bash", str(ROOT / "launcher.sh"), "--route", MUSE_ROUTE_ID, "--max-context", "2097152", "--print-config"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r_over.returncode, 0)
+
+            # F16 KV profile disables Q8 FA fusion cleanly
+            r_f16 = subprocess.run(
+                [
+                    "bash", str(ROOT / "launcher.sh"), "--route", MUSE_ROUTE_ID,
+                    "--profile", "tp-f16kv-262144-q8draft-sharedhead-gpuvision-u1024", "--print-config",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_f16.returncode, 0, r_f16.stderr)
+            c_f16 = json.loads(r_f16.stdout)
+            self.assertEqual(c_f16["command"][c_f16["command"].index("--cache-type-k") + 1], "f16")
+            self.assertEqual(c_f16["environment"]["GGML_CUDA_SM75_FA_Q8_D128"], "0")
+
+            # Launching serve.sh auto-creates a missing KV_CACHE_DIR before exec (required by --cache-disk)
+            tmp = Path(temp)
+            fake_server = tmp / "fake-llama-server"
+            fake_server.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$@\"\n", encoding="utf-8")
+            fake_server.chmod(fake_server.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            for name in ("target.gguf", "draft.gguf", "mmproj.gguf"):
+                (tmp / name).write_text("", encoding="utf-8")
+            missing_cache = tmp / "fresh-kv" / "nested"
+            self.assertFalse(missing_cache.exists())
+            launch_env = dict(env)
+            launch_env.update(
+                SERVER_BIN=str(fake_server),
+                TARGET_MODEL=str(tmp / "target.gguf"),
+                DRAFT_MODEL=str(tmp / "draft.gguf"),
+                VISION_MODEL=str(tmp / "mmproj.gguf"),
+                KV_CACHE_DIR=str(missing_cache),
+            )
+            r_exec = subprocess.run(
+                ["bash", str(ROOT / "launcher.sh"), "--route", MUSE_ROUTE_ID],
+                env=launch_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_exec.returncode, 0, r_exec.stderr)
+            self.assertTrue(missing_cache.is_dir())
+            self.assertIn(str(missing_cache), r_exec.stdout)
 
 
 class LlamaCppBuildRelocationTests(unittest.TestCase):

@@ -82,6 +82,13 @@ def main() -> None:
             prepare(manifest, source_dir(manifest, engine=eng), base_for(eng))
             for entry in manifest.get("dependencies", []):
                 prepare(entry, rooted(entry["path"]), options.llama_cpp_from)
+        for rmanifest in sorted((Path(__file__).resolve().parents[1] / "routes").glob("*/upstream.json")):
+            _, manifest = load_manifest(rmanifest)
+            eng = infer_engine(manifest)
+            if eng in targets:
+                prepare(manifest, source_dir(manifest, engine=eng), base_for(eng))
+                for entry in manifest.get("dependencies", []):
+                    prepare(entry, rooted(entry["path"]), options.llama_cpp_from)
     except (OSError, subprocess.CalledProcessError) as error:
         raise SystemExit(f"Source setup failed: {error}") from None
 
