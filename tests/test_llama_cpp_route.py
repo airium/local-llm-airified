@@ -234,6 +234,10 @@ class LlamaCppRouteTests(unittest.TestCase):
             self.assertIn("--jinja", cmd)
             self.assertNotIn("--reasoning", cmd)
             self.assertIn("--spec-draft-model", cmd)
+            self.assertNotIn("--spec-draft-device", cmd)
+            self.assertEqual(cmd[cmd.index("--mmproj-device") + 1], "CUDA0,CUDA1")
+            self.assertEqual(cmd[cmd.index("--parallel") + 1], "1")
+            self.assertNotIn("--kv-unified", cmd)
             self.assertEqual(cmd[cmd.index("--spec-type") + 1], "draft-dflash2")
             self.assertEqual(cmd[cmd.index("--spec-draft-n-max") + 1], "7")
             self.assertEqual(cmd[cmd.index("--spec-draft-n-ubatch") + 1], "64")
@@ -246,20 +250,37 @@ class LlamaCppRouteTests(unittest.TestCase):
             self.assertEqual(cfg["environment"]["GGML_CUDA_SM75_FA_Q8_D128"], "1")
             self.assertEqual(cfg["environment"]["GGML_CUDA_SM75_FA_Q8_D128_MAX_Q"], "64")
 
-            # Accepts 393216 and 524288 (up to 1048576 native context) and rejects > 1048576
+            # Accepts 393216 and 524288 (up to 1048576 native context) and auto-enables --kv-unified for PARALLEL=2
             r_512k = subprocess.run(
                 [
                     "bash", str(ROOT / "launcher.sh"), "--route", MUSE_ROUTE_ID,
                     "--max-context", "524288", "--vision", "cpu", "--print-config",
                 ],
-                env=env,
+                env={**env, "PARALLEL": "2"},
                 capture_output=True,
                 text=True,
             )
             self.assertEqual(r_512k.returncode, 0, r_512k.stderr)
             c_512k = json.loads(r_512k.stdout)
             self.assertEqual(c_512k["command"][c_512k["command"].index("--ctx-size") + 1], "524288")
+            self.assertEqual(c_512k["command"][c_512k["command"].index("--parallel") + 1], "2")
+            self.assertIn("--kv-unified", c_512k["command"])
             self.assertIn("--no-mmproj-offload", c_512k["command"])
+
+            # Layer-split fallback keeps single-GPU CUDA1 draft and CUDA0 vision
+            r_layer = subprocess.run(
+                [
+                    "bash", str(ROOT / "launcher.sh"), "--route", MUSE_ROUTE_ID,
+                    "--profile", "layer-q8kv-262144-q8draft-gpuvision", "--print-config",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_layer.returncode, 0, r_layer.stderr)
+            c_layer = json.loads(r_layer.stdout)
+            self.assertEqual(c_layer["command"][c_layer["command"].index("--spec-draft-device") + 1], "CUDA1")
+            self.assertEqual(c_layer["command"][c_layer["command"].index("--mmproj-device") + 1], "CUDA0")
 
             r_over = subprocess.run(
                 ["bash", str(ROOT / "launcher.sh"), "--route", MUSE_ROUTE_ID, "--max-context", "2097152", "--print-config"],

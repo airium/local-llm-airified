@@ -51,11 +51,11 @@
 
 ### Muse Glimmer 1.5 30B 稠密模型（`Q8_0` · `llama.cpp`）
 
-面向 [AtomicChat Muse-Glimmer-1.5-30B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF)（**Q8_0** 目标权重 + 融合 **Q8_0** 256K KV，可扩展至 384K GPU 视觉 / 512K CPU 视觉）、共享输出头 **Q8_0 DFlash2-7**、完整 **4.2 MP** GPU 视觉（`64–4096` 视觉 token）与上游 `--cache-disk` 跨重启 SSD 前缀缓存。
+面向 [AtomicChat Muse-Glimmer-1.5-30B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF)（**Q8_0** 目标权重 + 融合 **Q8_0** 256K KV，可扩展至 384K–512K GPU 视觉 / 896K–1M CPU 视觉）、固定 **TP2** 共享输出头 **Q8_0 DFlash2-7**、固定 **PP2** 层切分 **4.2 MP** GPU 视觉（`64–4096` 视觉 token）、可选 `PARALLEL=2` 统一 KV 并发与上游 `--cache-disk` 跨重启 SSD 前缀缓存。
 
 | 路线 | GPU / 拓扑 | 并发 | 32K 代码 | 128K 代码 | 32K 文章 | 128K 文章 | 峰值显存 / 内存 | 详细指南 |
 | --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
-| **`muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp`** | 双卡 2080 Ti 22 GiB，NVLink TP2（`U1024/B2048/D64`、GQA-16 融合 Q8 FA、GPU 视觉、`--cache-disk`） | 单请求 | **1,340.5 / 73.42** | **1,142.0 / 67.28** | **1,338.6 / 50.67** | **1,142.2 / 46.53** | 20.48 / 18.12 GiB · ≥32 GiB 内存 | [README](routes/muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp/README.zh-CN.md) |
+| **`muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp`** | 双卡 2080 Ti 22 GiB，NVLink TP2（`U1024/B2048/D64`、GQA-16 融合 Q8 FA、TP2 DFlash2、PP2 GPU 视觉、`--cache-disk`） | 1–2 并发（`PARALLEL`） | **1,344.6 / 73.12** | **1,143.5 / 66.13** | **1,345.6 / 50.80** | **1,142.9 / 45.67** | 20.34 / 20.55 GiB · ≥32 GiB 内存 | [README](routes/muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp/README.zh-CN.md) |
 
 ### Qwen3.8-27B 稠密模型（`Q8_0` · `llama.cpp`）
 
@@ -72,7 +72,7 @@
 | 引擎 | 上游锁定版本 | 补丁系列 | 构建产物 |
 | --- | --- | --- | --- |
 | **Strata**（`engines/strata/`） | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5)（引擎 `0.1.78`） | [9 个模块化补丁](engines/strata/patches/README.md)：NVLink TP2、SM75 CUDA/HC 内核、v2 多卡持久化、自动前缀、EPYC/NPS4 布局与生命周期、多副本 NUMA 共享 arena、`--kv-grow` 保护、Qwen4 `q4_lite` 与 SM75 Q8_0 | `build/strata/sm75/strata`、`build/strata/sm75-q4lite/strata`、`build/strata/vision-sm75/bin/strata-vision` |
-| **llama.cpp**（`engines/llama-cpp/`） | [`5aeac37a`](https://github.com/ggml-org/llama.cpp/tree/5aeac37a35b44fde4bdffaec9159f2fcb253b622)（Qwen3.8-27B）· [`38eff1303`](https://github.com/ggml-org/llama.cpp/tree/38eff1303a14f3a2e8fd0f8a3258622b5d633299)（Muse Glimmer 1.5） | [7 个补丁（`5aeac37a`）](engines/llama-cpp/patches/README.md) · [5 个补丁（`38eff1303`）](engines/llama-cpp/patches-38eff1303/README.md)：SM75 Q8/GQA-16 注意力、MMVQ 阈值、共享头 TP DFlash2、SWA 预填充跳过、推测边界修正、懒初始化通信、SSD 持久化前缀缓存 | `build/llama-cpp/sm75-q8-persist/bin/llama-server`、`build/llama-cpp/sm75-muse-glimmer/bin/llama-server` |
+| **llama.cpp**（`engines/llama-cpp/`） | [`5aeac37a`](https://github.com/ggml-org/llama.cpp/tree/5aeac37a35b44fde4bdffaec9159f2fcb253b622)（Qwen3.8-27B）· [`38eff1303`](https://github.com/ggml-org/llama.cpp/tree/38eff1303a14f3a2e8fd0f8a3258622b5d633299)（Muse Glimmer 1.5） | [7 个补丁（`5aeac37a`）](engines/llama-cpp/patches/README.md) · [7 个补丁（`38eff1303`）](engines/llama-cpp/patches-38eff1303/README.md)：SM75 Q8/GQA-16 注意力、MMVQ 阈值、TP2 共享头 DFlash2 与共享 NCCL 通信、PP2 多卡 `libmtmd` 视觉、SWA 预填充跳过、推测边界修正、懒初始化通信、SSD 持久化前缀缓存 | `build/llama-cpp/sm75-q8-persist/bin/llama-server`、`build/llama-cpp/sm75-muse-glimmer/bin/llama-server` |
 
 ## 假定环境
 

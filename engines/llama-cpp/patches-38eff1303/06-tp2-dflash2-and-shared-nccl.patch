@@ -1,0 +1,318 @@
+diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
+index 2c8434b..ca8dd07 100644
+--- a/ggml/include/ggml-backend.h
++++ b/ggml/include/ggml-backend.h
+@@ -462,6 +462,8 @@ extern "C" {
+     //       express this as a backend registry functionality instead
+     GGML_API ggml_backend_dev_t ggml_backend_meta_device(
+         ggml_backend_dev_t * devs, size_t n_devs, ggml_backend_meta_get_split_state_t get_split_state, void * get_split_state_ud);
++    GGML_API size_t             ggml_backend_meta_device_n_devs(ggml_backend_dev_t meta_dev);
++    GGML_API ggml_backend_dev_t ggml_backend_meta_device_dev(ggml_backend_dev_t meta_dev, size_t index);
+ 
+     //
+     // Utils
+diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
+index 5655e5c..3ce23c5 100644
+--- a/ggml/src/ggml-backend-meta.cpp
++++ b/ggml/src/ggml-backend-meta.cpp
+@@ -2985,3 +2985,19 @@ ggml_backend_t ggml_backend_meta_simple_backend(ggml_backend_t meta_backend, siz
+     const ggml_backend_meta_context * backend_ctx = (const ggml_backend_meta_context *) meta_backend->context;
+     return backend_ctx->backend_configs[index].backend;
+ }
++
++size_t ggml_backend_meta_device_n_devs(ggml_backend_dev_t meta_dev) {
++    if (!meta_dev || ggml_backend_dev_type(meta_dev) != GGML_BACKEND_DEVICE_TYPE_META) {
++        return 0;
++    }
++    const ggml_backend_meta_device_context * dev_ctx = (const ggml_backend_meta_device_context *) meta_dev->context;
++    return dev_ctx->simple_devs.size();
++}
++
++ggml_backend_dev_t ggml_backend_meta_device_dev(ggml_backend_dev_t meta_dev, size_t index) {
++    if (!meta_dev || ggml_backend_dev_type(meta_dev) != GGML_BACKEND_DEVICE_TYPE_META) {
++        return nullptr;
++    }
++    const ggml_backend_meta_device_context * dev_ctx = (const ggml_backend_meta_device_context *) meta_dev->context;
++    return index < dev_ctx->simple_devs.size() ? dev_ctx->simple_devs[index] : nullptr;
++}
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 19ec217..2384663 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -1533,6 +1533,59 @@ ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device) {
+ // (NCCL communicators or the internal AllReduce pipeline) are initialised
+ // eagerly during comm_init so any init failure surfaces at startup rather
+ // than mid-run.
++#ifdef GGML_USE_NCCL
++struct ggml_cuda_shared_nccl_comms {
++    std::vector<int>          dev_ids;
++    std::vector<ncclComm_t>   comms;
++    std::vector<cudaStream_t> last_streams;
++    std::vector<cudaEvent_t>  last_events;
++    std::mutex                mu;
++
++    ~ggml_cuda_shared_nccl_comms() {
++        for (size_t i = 0; i < last_events.size(); ++i) {
++            if (last_events[i] != nullptr) {
++                ggml_cuda_set_device(dev_ids[i]);
++                CUDA_CHECK(cudaEventDestroy(last_events[i]));
++            }
++        }
++        for (ncclComm_t comm : comms) {
++            NCCL_CHECK(ncclCommDestroy(comm));
++        }
++    }
++};
++
++static std::shared_ptr<ggml_cuda_shared_nccl_comms> ggml_cuda_get_shared_nccl_comms(const std::vector<int> & dev_ids, ncclResult_t & rc_out) {
++    static std::mutex cache_mu;
++    static std::map<std::vector<int>, std::weak_ptr<ggml_cuda_shared_nccl_comms>> cache;
++
++    std::lock_guard<std::mutex> lock(cache_mu);
++    auto it = cache.find(dev_ids);
++    if (it != cache.end()) {
++        if (auto existing = it->second.lock()) {
++            rc_out = ncclSuccess;
++            return existing;
++        }
++    }
++
++    auto created = std::make_shared<ggml_cuda_shared_nccl_comms>();
++    created->dev_ids = dev_ids;
++    created->comms.resize(dev_ids.size());
++    rc_out = ncclCommInitAll(created->comms.data(), (int) dev_ids.size(), dev_ids.data());
++    if (rc_out != ncclSuccess) {
++        created->comms.clear();
++        return nullptr;
++    }
++    created->last_streams.assign(dev_ids.size(), nullptr);
++    created->last_events.resize(dev_ids.size(), nullptr);
++    for (size_t i = 0; i < dev_ids.size(); ++i) {
++        ggml_cuda_set_device(dev_ids[i]);
++        CUDA_CHECK(cudaEventCreateWithFlags(&created->last_events[i], cudaEventDisableTiming));
++    }
++    cache[dev_ids] = created;
++    return created;
++}
++#endif // GGML_USE_NCCL
++
+ struct ggml_backend_cuda_comm_context {
+     using try_allreduce_fn = bool(*)(ggml_backend_cuda_comm_context *, struct ggml_tensor **);
+ 
+@@ -1561,13 +1614,18 @@ struct ggml_backend_cuda_comm_context {
+     }
+ 
+ #ifdef GGML_USE_NCCL
+-    std::vector<ncclComm_t>     comms;
++    std::vector<ncclComm_t>                      comms;
++    std::shared_ptr<ggml_cuda_shared_nccl_comms> shared_comms;
+ #endif // GGML_USE_NCCL
+ 
+     ~ggml_backend_cuda_comm_context() {
+ #ifdef GGML_USE_NCCL
+-        for (ncclComm_t comm : comms) {
+-            NCCL_CHECK(ncclCommDestroy(comm));
++        if (shared_comms) {
++            shared_comms.reset();
++        } else {
++            for (ncclComm_t comm : comms) {
++                NCCL_CHECK(ncclCommDestroy(comm));
++            }
+         }
+ #endif // GGML_USE_NCCL
+         ggml_cuda_ar_pipeline_free(ar_pipeline);
+@@ -1612,6 +1670,35 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
+         GGML_ASSERT(ggml_is_contiguously_allocated(tensors[i]));
+     }
+ 
++    auto run_nccl_group = [&](auto && enqueue_fn) {
++        if (comm_ctx->shared_comms) {
++            auto & sc = *comm_ctx->shared_comms;
++            std::lock_guard<std::mutex> lock(sc.mu);
++            for (size_t i = 0; i < n_backends; ++i) {
++                ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) comm_ctx->backends[i]->context;
++                cudaStream_t st = cuda_ctx->stream();
++                if (sc.last_streams[i] != nullptr && sc.last_streams[i] != st) {
++                    ggml_cuda_set_device(cuda_ctx->device);
++                    CUDA_CHECK(cudaStreamWaitEvent(st, sc.last_events[i], 0));
++                }
++            }
++            NCCL_CHECK(ncclGroupStart());
++            enqueue_fn();
++            NCCL_CHECK(ncclGroupEnd());
++            for (size_t i = 0; i < n_backends; ++i) {
++                ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) comm_ctx->backends[i]->context;
++                cudaStream_t st = cuda_ctx->stream();
++                ggml_cuda_set_device(cuda_ctx->device);
++                CUDA_CHECK(cudaEventRecord(sc.last_events[i], st));
++                sc.last_streams[i] = st;
++            }
++        } else {
++            NCCL_CHECK(ncclGroupStart());
++            enqueue_fn();
++            NCCL_CHECK(ncclGroupEnd());
++        }
++    };
++
+     // For F16/BF16 tensors and for small F32 tensors, simply reduce them in their own type.
+     // The following heuristic for how "small" a tensor should be is based on RTX 4090s connected via 16x PCIe 4.0.
+     const bool small = (n_ranks <= 2 && ne < 32768) || (n_ranks == 3 && ne < 131072) || (n_ranks >= 4 && ne < 262144);
+@@ -1623,12 +1710,12 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
+                 CUDA_CHECK(cudaMemsetAsync(tensors[i]->data, 0, ggml_nbytes(tensors[i]), cuda_ctx->stream()));
+             }
+         }
+-        NCCL_CHECK(ncclGroupStart());
+-        for (size_t i = 0; i < n_backends; ++i) {
+-            ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) comm_ctx->backends[i]->context;
+-            NCCL_CHECK(ncclAllReduce(tensors[i]->data, tensors[i]->data, ne, nccl_type, ncclSum, comm_ctx->comms[i], cuda_ctx->stream()));
+-        }
+-        NCCL_CHECK(ncclGroupEnd());
++        run_nccl_group([&]() {
++            for (size_t i = 0; i < n_backends; ++i) {
++                ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) comm_ctx->backends[i]->context;
++                NCCL_CHECK(ncclAllReduce(tensors[i]->data, tensors[i]->data, ne, nccl_type, ncclSum, comm_ctx->comms[i], cuda_ctx->stream()));
++            }
++        });
+         return true;
+     }
+ 
+@@ -1651,12 +1738,12 @@ static bool ggml_backend_cuda_comm_allreduce_nccl(
+         CUDA_CHECK(cudaGetLastError());
+     }
+ 
+-    NCCL_CHECK(ncclGroupStart());
+-    for (size_t i = 0; i < n_backends; ++i) {
+-        ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) comm_ctx->backends[i]->context;
+-        NCCL_CHECK(ncclAllReduce(tmp[i].get(), tmp[i].get(), ne, ncclBfloat16, ncclSum, comm_ctx->comms[i], cuda_ctx->stream()));
+-    }
+-    NCCL_CHECK(ncclGroupEnd());
++    run_nccl_group([&]() {
++        for (size_t i = 0; i < n_backends; ++i) {
++            ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) comm_ctx->backends[i]->context;
++            NCCL_CHECK(ncclAllReduce(tmp[i].get(), tmp[i].get(), ne, ncclBfloat16, ncclSum, comm_ctx->comms[i], cuda_ctx->stream()));
++        }
++    });
+ 
+     for (size_t i = 0; i < n_backends; ++i) {
+         ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) comm_ctx->backends[i]->context;
+@@ -1782,10 +1869,10 @@ static void ggml_backend_cuda_comm_init_nccl(ggml_backend_cuda_comm_context * re
+         return;
+     }
+ 
+-    const size_t n = ret->dev_ids.size();
+-    ret->comms.resize(n);
+-    ncclResult_t rc = ncclCommInitAll(ret->comms.data(), (int) n, ret->dev_ids.data());
+-    if (rc == ncclSuccess) {
++    ncclResult_t rc = ncclSuccess;
++    ret->shared_comms = ggml_cuda_get_shared_nccl_comms(ret->dev_ids, rc);
++    if (ret->shared_comms && rc == ncclSuccess) {
++        ret->comms = ret->shared_comms->comms;
+         ret->try_allreduce = ggml_backend_cuda_comm_try_allreduce_nccl;
+         return;
+     }
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index de90e86..3ea7adf 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -569,6 +569,15 @@ llama_context::llama_context(
+             }
+         }
+ 
++        // TP DFlash2 drafts gather vocab-sharded logits onto one child GPU for top-k candidate selection
++        if (model.arch == LLM_ARCH_DFLASH && model.dev_layer(0) &&
++                ggml_backend_dev_type(model.dev_layer(0)) == GGML_BACKEND_DEVICE_TYPE_META) {
++            const size_t n_devs = ggml_backend_meta_device_n_devs(model.dev_layer(0));
++            if (n_devs > 0) {
++                init_backend(ggml_backend_meta_device_dev(model.dev_layer(0), n_devs - 1));
++            }
++        }
++
+         // add ACCEL backends (such as BLAS)
+         for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+             ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+@@ -3737,8 +3746,15 @@ llm_graph_cb llama_context::graph_get_cb() const {
+         }
+ 
+         if (strcmp(name, "dflash_logits_gather") == 0) {
++            ggml_backend_dev_t gather_dev = model.dev_layer(0);
++            if (gather_dev && ggml_backend_dev_type(gather_dev) == GGML_BACKEND_DEVICE_TYPE_META) {
++                const size_t n_devs = ggml_backend_meta_device_n_devs(gather_dev);
++                if (n_devs > 0) {
++                    gather_dev = ggml_backend_meta_device_dev(gather_dev, n_devs - 1);
++                }
++            }
+             for (const auto & backend : backends) {
+-                if (ggml_backend_get_device(backend.get()) == model.dev_layer(0) &&
++                if (ggml_backend_get_device(backend.get()) == gather_dev &&
+                         ggml_backend_supports_op(backend.get(), cur)) {
+                     ggml_backend_sched_set_tensor_backend(sched.get(), cur, backend.get());
+                     break;
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 1264348..2a38be6 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -2584,8 +2584,22 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
+         // blocks that are not model layers (e.g. the blocks of a head) go with the output
+         buft_list_layer = (size_t) tn.bid < pimpl->dev_layer.size() ? pimpl->dev_layer.at(tn.bid).buft_list : pimpl->dev_output.buft_list;
+     }
++    buft_list_t selector_buft_list;
++    const buft_list_t * buft_list_output = pimpl->dev_output.buft_list;
++    if ((tn.tensor == LLM_TENSOR_DFLASH_SELECTOR_PREV ||
++         tn.tensor == LLM_TENSOR_DFLASH_SELECTOR_NEXT ||
++         tn.tensor == LLM_TENSOR_DFLASH_SELECTOR_HIDDEN) &&
++            pimpl->dev_output.dev &&
++            ggml_backend_dev_type(pimpl->dev_output.dev) == GGML_BACKEND_DEVICE_TYPE_META) {
++        const size_t n_devs = ggml_backend_meta_device_n_devs(pimpl->dev_output.dev);
++        if (n_devs > 0) {
++            ggml_backend_dev_t sel_dev = ggml_backend_meta_device_dev(pimpl->dev_output.dev, n_devs - 1);
++            selector_buft_list.emplace_back(sel_dev, ggml_backend_dev_buffer_type(sel_dev));
++            buft_list_output = &selector_buft_list;
++        }
++    }
+     ggml_tensor * t = ml.create_tensor(
+-        hparams, &pimpl->cpu_buft_list, pimpl->dev_input.buft_list, pimpl->dev_output.buft_list, buft_list_layer,
++        hparams, &pimpl->cpu_buft_list, pimpl->dev_input.buft_list, buft_list_output, buft_list_layer,
+         tn, ne, flags);
+ 
+     if (tn.suffix == nullptr || strcmp(tn.suffix, "weight") != 0 || (flags & llama_model_loader::TENSOR_NO_SCALE)) {
+diff --git a/src/models/dflash2.cpp b/src/models/dflash2.cpp
+index 970f86b..664d26e 100644
+--- a/src/models/dflash2.cpp
++++ b/src/models/dflash2.cpp
+@@ -184,22 +184,26 @@ static void build_dflash2_selector(llm_graph_context & g, const llama_model & mo
+         return ggml_pad(ctx0, row, n_embd - row_used, 0, 0, 0);
+     };
+ 
+-    ggml_tensor * packed = ggml_fill(ctx0,
+-            ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, n_embd, 1, n_blocks), 0.0f);
++    ggml_tensor * packed = nullptr;
+ 
+     if (block_size > 1) {
+         // Position 1 alone: its predecessor is the anchor token, one id per
+         // sequence rather than a candidate set.
+         ggml_tensor * anchor_ids = ggml_cont_1d(ctx0,
+                 ggml_view_2d(ctx0, tokens, 1, n_blocks, tokens_per_block * tokens->nb[0], 0), n_blocks);
+-        packed = ggml_concat(ctx0, packed, score_run(1, 1, anchor_ids), 1);
+-    }
+-    if (block_size > 2) {
+-        ggml_tensor * prev_ids = ggml_reshape_1d(ctx0,
+-                ggml_cont(ctx0, ggml_view_3d(ctx0, cand_blk, top_k, block_size - 2, n_blocks,
+-                        cand_blk->nb[1], cand_blk->nb[2], cand_blk->nb[1])),
+-                top_k * (block_size - 2) * n_blocks);
+-        packed = ggml_concat(ctx0, packed, score_run(2, block_size - 2, prev_ids), 1);
++        packed = score_run(1, 1, anchor_ids);
++        if (block_size > 2) {
++            ggml_tensor * prev_ids = ggml_reshape_1d(ctx0,
++                    ggml_cont(ctx0, ggml_view_3d(ctx0, cand_blk, top_k, block_size - 2, n_blocks,
++                            cand_blk->nb[1], cand_blk->nb[2], cand_blk->nb[1])),
++                    top_k * (block_size - 2) * n_blocks);
++            packed = ggml_concat(ctx0, packed, score_run(2, block_size - 2, prev_ids), 1);
++        }
++        // Position 0 is an empty zero row; left-padding keeps the selector subgraph strictly after logits gather.
++        packed = ggml_pad_ext(ctx0, packed, 0, 0, 1, 0, 0, 0, 0, 0);
++    } else {
++        packed = ggml_fill(ctx0,
++                ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, n_embd, 1, n_blocks), 0.0f);
+     }
+ 
+     packed = ggml_reshape_2d(ctx0, packed, n_embd, block_size * n_blocks);

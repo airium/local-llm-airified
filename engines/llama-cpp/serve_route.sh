@@ -16,6 +16,7 @@ cli_gpu=""
 cli_port=""
 cli_host=""
 cli_max_context=""
+cli_parallel=""
 passthrough=()
 while (($#)); do
   case "$1" in
@@ -43,6 +44,10 @@ while (($#)); do
       [[ $# -ge 2 && "$2" != -* ]] || { echo "serve.sh: --max-context needs a token count" >&2; exit 2; }
       cli_max_context=$2; shift 2 ;;
     --max-context=*) cli_max_context=${1#--max-context=}; shift ;;
+    --parallel)
+      [[ $# -ge 2 && "$2" != -* ]] || { echo "serve.sh: --parallel needs a slot count" >&2; exit 2; }
+      cli_parallel=$2; shift 2 ;;
+    --parallel=*) cli_parallel=${1#--parallel=}; shift ;;
     --vram-reserve-mib)
       [[ $# -ge 2 && "$2" != -* ]] || { echo "serve.sh: --vram-reserve-mib expects a value" >&2; exit 2; }
       shift 2 ;;
@@ -61,7 +66,7 @@ if [[ -n "${CONFIG_FILE:-}" ]]; then
   set +a
 else
   _caller_keys=(
-    PROFILE GPU_DEVICES HOST PORT SERVED_NAME MAX_CONTEXT CONTEXT
+    PROFILE GPU_DEVICES HOST PORT SERVED_NAME MAX_CONTEXT CONTEXT PARALLEL KV_UNIFIED
     GPU_PREFLIGHT GPU_BUSY_ABORT_MIB
     BATCH UBATCH SPLIT_MODE TENSOR_SPLIT KV_TYPE_K KV_TYPE_V CPU_THREADS REASONING VERBOSITY
     DRAFT_ENABLED DRAFT_QUANT DRAFT_MODEL DRAFT_MODEL_SUBPATH DRAFT_TOKENS DRAFT_UBATCH DRAFT_DEVICE
@@ -99,6 +104,7 @@ fi
 [[ -z "$cli_port" ]] || PORT=$cli_port
 [[ -z "$cli_host" ]] || HOST=$cli_host
 [[ -z "$cli_max_context" ]] || MAX_CONTEXT=$cli_max_context
+[[ -z "$cli_parallel" ]] || PARALLEL=$cli_parallel
 
 case "${VISION_MODE:-}" in
   ""|off|cpu|gpu) ;;
@@ -123,6 +129,8 @@ export ROUTE_DIR ROUTE_ID PROFILE GPU_DEVICES RUNTIME_DIR
 [[ -z "${PORT:-}" ]] || export PORT
 [[ -z "${SERVED_NAME:-}" ]] || export SERVED_NAME
 [[ -z "${MAX_CONTEXT:-}" ]] || export MAX_CONTEXT
+[[ -z "${PARALLEL:-}" ]] || export PARALLEL
+[[ -z "${KV_UNIFIED:-}" ]] || export KV_UNIFIED
 [[ -z "${GPU_PREFLIGHT:-}" ]] || export GPU_PREFLIGHT
 [[ -z "${GPU_BUSY_ABORT_MIB:-}" ]] || export GPU_BUSY_ABORT_MIB
 

@@ -7,9 +7,9 @@
   "max_context": 1048576,
   "hardware": "2× RTX 2080 Ti 22 GiB NVLink (SM75), >= 32 GiB RAM (38 GiB with 8 GiB prompt cache)",
   "gpus": 2,
-  "concurrency": "Single-stream",
+  "concurrency": "1-2 slots (--parallel)",
   "order": 75,
   "default_profile": "tp-q8kv-262144-q8draft-sharedhead-gpuvision-u1024",
   "default_gpu_devices": "2,3",
-  "summary": "Dense 30B Q8_0 target + fused Q8_0 KV (256K default, up to 384K GPU vision / 512K CPU vision) + shared-head Q8_0 DFlash2-7 + GPU vision + persistent SSD prefix cache."
+  "summary": "Dense 30B Q8_0 target + fused Q8_0 KV (256K default; up to 384K/512K PP2 GPU vision, 896K-1M CPU vision) + TP2 shared-head Q8_0 DFlash2-7 + PP2 GPU vision + persistent SSD prefix cache."
 }

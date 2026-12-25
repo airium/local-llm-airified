@@ -64,13 +64,14 @@ Targets [OrcaRouter Qwen3.8-Flash-Next-Uncensored GGUF](https://huggingface.co/o
 ### Muse Glimmer 1.5 30B Dense (`Q8_0` · `llama.cpp`)
 
 Targets [AtomicChat Muse-Glimmer-1.5-30B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF)
-(**Q8_0** target + fused **Q8_0** 256K KV, expandable to 384K GPU vision / 512K CPU vision) with
-shared-head **Q8_0 DFlash2-7**, full **4.2 MP** GPU vision (`64–4096` visual tokens), and upstream
-`--cache-disk` SSD prefix reuse.
+(**Q8_0** target + fused **Q8_0** 256K KV, expandable to 384K–512K GPU vision / 896K–1M CPU vision)
+with fixed **TP2** shared-head **Q8_0 DFlash2-7**, fixed **PP2** layer-split **4.2 MP** GPU vision
+(`64–4096` visual tokens), optional `PARALLEL=2` unified-KV concurrency, and upstream `--cache-disk`
+SSD prefix reuse.
 
 | Route | GPUs / Topology | Concurrency | 32K code | 128K code | 32K prose | 128K prose | Peak VRAM / RAM | Guide |
 | --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
-| **`muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp`** | 2× 2080 Ti 22 GiB, NVLink TP2 (`U1024/B2048/D64`, GQA-16 fused Q8 FA, GPU vision, `--cache-disk`) | 1 req | **1,340.5 / 73.42** | **1,142.0 / 67.28** | **1,338.6 / 50.67** | **1,142.2 / 46.53** | 20.48 / 18.12 GiB · ≥32 GiB RAM | [README](routes/muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp/README.md) |
+| **`muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp`** | 2× 2080 Ti 22 GiB, NVLink TP2 (`U1024/B2048/D64`, GQA-16 fused Q8 FA, TP2 DFlash2, PP2 GPU vision, `--cache-disk`) | 1–2 req (`PARALLEL`) | **1,344.6 / 73.12** | **1,143.5 / 66.13** | **1,345.6 / 50.80** | **1,142.9 / 45.67** | 20.34 / 20.55 GiB · ≥32 GiB RAM | [README](routes/muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp/README.md) |
 
 ### Qwen3.8-27B Dense (`Q8_0` · `llama.cpp`)
 
@@ -93,7 +94,7 @@ README.
 | Engine | Upstream Pin | Patch Series | Build Outputs |
 | --- | --- | --- | --- |
 | **Strata** (`engines/strata/`) | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5) (engine `0.1.78`) | [9 modular patches](engines/strata/patches/README.md): NVLink TP2, SM75 CUDA/HC kernels, v2 multi-rank persistence, automatic prefixes, EPYC/NPS4 placement & lifecycle, multi-replica NUMA shared arena, `--kv-grow` guard, Qwen4 `q4_lite` & SM75 Q8_0 | `build/strata/sm75/strata`, `build/strata/sm75-q4lite/strata`, `build/strata/vision-sm75/bin/strata-vision` |
-| **llama.cpp** (`engines/llama-cpp/`) | [`5aeac37a`](https://github.com/ggml-org/llama.cpp/tree/5aeac37a35b44fde4bdffaec9159f2fcb253b622) (Qwen3.8-27B) · [`38eff1303`](https://github.com/ggml-org/llama.cpp/tree/38eff1303a14f3a2e8fd0f8a3258622b5d633299) (Muse Glimmer 1.5) | [7 patches (`5aeac37a`)](engines/llama-cpp/patches/README.md) · [5 patches (`38eff1303`)](engines/llama-cpp/patches-38eff1303/README.md): SM75 Q8/GQA-16 attention, MMVQ threshold, shared-head TP DFlash2, SWA prefill skip, speculative context-end, lazy collectives, persistent SSD caching | `build/llama-cpp/sm75-q8-persist/bin/llama-server`, `build/llama-cpp/sm75-muse-glimmer/bin/llama-server` |
+| **llama.cpp** (`engines/llama-cpp/`) | [`5aeac37a`](https://github.com/ggml-org/llama.cpp/tree/5aeac37a35b44fde4bdffaec9159f2fcb253b622) (Qwen3.8-27B) · [`38eff1303`](https://github.com/ggml-org/llama.cpp/tree/38eff1303a14f3a2e8fd0f8a3258622b5d633299) (Muse Glimmer 1.5) | [7 patches (`5aeac37a`)](engines/llama-cpp/patches/README.md) · [7 patches (`38eff1303`)](engines/llama-cpp/patches-38eff1303/README.md): SM75 Q8/GQA-16 attention, MMVQ threshold, TP2 shared-head DFlash2 + shared NCCL comm, PP2 multi-GPU `libmtmd` vision, SWA prefill skip, speculative context-end, lazy collectives, persistent SSD caching | `build/llama-cpp/sm75-q8-persist/bin/llama-server`, `build/llama-cpp/sm75-muse-glimmer/bin/llama-server` |
 
 ## Assumed Environment
 

@@ -2,6 +2,8 @@
   "extends": "engines/llama-cpp/presets/muse-glimmer-1.5-30b-q8-sm75-base.json",
   "split_mode": "layer",
   "tensor_split": "0.47,0.53",
+  "draft_device": "CUDA1",
+  "vision_gpu": "CUDA0",
   "ubatch": 1024,
   "batch": 2048,
   "draft_ubatch": 64,

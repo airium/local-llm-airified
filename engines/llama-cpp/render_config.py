@@ -185,6 +185,9 @@ def main() -> None:
     kv_type_k = (os.environ.get("KV_TYPE_K") or str(profile.get("kv_type_k", "q8_0"))).strip()
     kv_type_v = (os.environ.get("KV_TYPE_V") or str(profile.get("kv_type_v", "q8_0"))).strip()
     reasoning = (os.environ.get("REASONING") or str(profile.get("reasoning", "off"))).strip()
+    parallel = parse_int("PARALLEL", os.environ.get("PARALLEL") or profile.get("parallel", 1), minimum=1)
+    default_kv_unified = bool(profile.get("kv_unified", False)) or parallel > 1
+    kv_unified = parse_bool_env("KV_UNIFIED", default_kv_unified)
 
     vision_mode = (
         os.environ.get("VISION_MODE")
@@ -222,12 +225,14 @@ def main() -> None:
         "--host", host,
         "--port", str(port),
         "--ctx-size", str(context_len),
-        "--parallel", "1",
+        "--parallel", str(parallel),
         "--batch-size", str(batch),
         "--ubatch-size", str(ubatch),
         "--n-gpu-layers", "all",
         "--split-mode", split_mode,
     ]
+    if kv_unified:
+        cmd.append("--kv-unified")
     if tensor_split and len(gpu_list) > 1:
         cmd.extend(["--tensor-split", tensor_split])
     cmd.extend([
@@ -361,6 +366,8 @@ def main() -> None:
         "port": port,
         "model_name": served_name,
         "context": context_len,
+        "parallel": parallel,
+        "kv_unified": kv_unified,
         "vision_mode": vision_mode,
         "persistent_cache": persistent_cache,
         "kv_cache_dir": kv_cache_dir,
