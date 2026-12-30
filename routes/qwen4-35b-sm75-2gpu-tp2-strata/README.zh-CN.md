@@ -57,7 +57,7 @@
 
 ### 选择 `MAX_CONTEXT`（实测显存与全驻留拐点）
 
-Qwen4-35B-A3B 原生支持最高 `1,048,576` token（`qwen4exp.context_length`），本路线默认保持 **`262,144`（256K）**，可通过 `config.env` 中的 `MAX_CONTEXT` 或命令行 `--max-context <N>` 按需调整。双卡 22 GiB 2080 Ti（`--tp 2`、`--kv int8`）实测拐点如下：
+Qwen4-35B-A3B 原生支持最高 `1,048,576` token（`qwen4exp.context_length`），本路线默认保持 **`262,144`（256K）**，可通过 `config.env` 或环境变量 `MAX_CONTEXT=<N>` 按需调整。双卡 22 GiB 2080 Ti（`--tp 2`、`--kv int8`）实测拐点如下：
 
 | `MAX_CONTEXT` | 显存预留 | 专家槽位（GPU 0 + GPU 1） | 100% 驻留 / 零 Doorbell？ | 说明 |
 | --- | ---: | --- | :---: | --- |

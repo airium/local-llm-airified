@@ -1,17 +1,56 @@
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index 1c40c7e36..d3b03a292 100644
+index 1c40c7e36..bbf4151bf 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
-@@ -355,6 +355,13 @@ bool ggml_cuda_should_use_mmvq(enum ggml_type type, int cc, int64_t ne11) {
+@@ -355,6 +355,52 @@ bool ggml_cuda_should_use_mmvq(enum ggml_type type, int cc, int64_t ne11) {
      }
      // k-quants cost more to decode and mvq redoes that per column, so MMQ wins sooner.
      // Only list quant-types MMQ supports, others would fall back to cuBLAS.
-+    if (GGML_CUDA_CC_IS_NVIDIA(cc) && cc == GGML_CUDA_CC_TURING && type == GGML_TYPE_Q8_0) {
-+        static const int sm75_mmvq_max = [] {
++    if (GGML_CUDA_CC_IS_NVIDIA(cc) && cc == GGML_CUDA_CC_TURING) {
++        static const int sm75_mmvq_mode = [] {
 +            const char * v = std::getenv("GGML_CUDA_SM75_MMVQ_MAX_N");
-+            return v ? std::atoi(v) : MMVQ_MAX_BATCH_SIZE;
++            if (!v || !*v) {
++                return -2;
++            }
++            if (std::strcmp(v, "auto") == 0) {
++                return -1;
++            }
++            return std::atoi(v);
 +        }();
-+        return ne11 <= sm75_mmvq_max;
++        if (sm75_mmvq_mode >= -1) {
++            int max_n = MMVQ_MAX_BATCH_SIZE;
++            switch (type) {
++                case GGML_TYPE_Q4_0:
++                case GGML_TYPE_Q2_K:
++                case GGML_TYPE_Q3_K:
++                    max_n = 2;
++                    break;
++                case GGML_TYPE_Q6_K:
++                case GGML_TYPE_IQ1_S:
++                    max_n = 3;
++                    break;
++                case GGML_TYPE_Q4_1:
++                case GGML_TYPE_Q4_K:
++                case GGML_TYPE_Q5_0:
++                case GGML_TYPE_Q5_K:
++                case GGML_TYPE_IQ2_XXS:
++                case GGML_TYPE_IQ2_S:
++                case GGML_TYPE_IQ3_XXS:
++                case GGML_TYPE_IQ3_S:
++                case GGML_TYPE_IQ4_XS:
++                case GGML_TYPE_IQ4_NL:
++                    max_n = 4;
++                    break;
++                case GGML_TYPE_Q5_1:
++                case GGML_TYPE_Q8_0:
++                case GGML_TYPE_IQ2_XS:
++                    max_n = 5;
++                    break;
++                default:
++                    return ne11 <= MMVQ_MAX_BATCH_SIZE;
++            }
++            return ne11 <= (sm75_mmvq_mode >= 0 ? sm75_mmvq_mode : max_n);
++        }
 +    }
      if (GGML_CUDA_CC_IS_NVIDIA(cc) && cc == GGML_CUDA_CC_ADA_LOVELACE) {
          switch (type) { // tuned on RTX 4090

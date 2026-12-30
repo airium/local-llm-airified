@@ -65,6 +65,53 @@ Muse Glimmer 1.5 supports up to **1,048,576** native context tokens, while defau
 | **1,048,576 (1M)** | `Q8_0` / `Q4_0` | `cpu` or `off` | 20.81 / 20.91 GiB | 704 / 604 MiB | **PASS** (full native 1M context) |
 | 262,144 (256K) | `F16` / `Q8_0` | `gpu` PP2 (`64–4096`) | 21.13 / 21.33 GiB | 380 / 168 MiB | **PASS** (4.2 MP OCR `18.8 s`) |
 
+## Model & quantization switching
+
+This route accepts any standard Muse Glimmer 1.5 GGUF checkpoint and quantization (`Q8_0`, `Q6_K`,
+`Q6_K_P`, `Q5_K_M`, `Q4_K_M`, `UD-*`, `IQ4_*`, etc.) via `TARGET_MODEL`, `VISION_MODEL`, and
+`DRAFT_MODEL` in `config.env`, a sibling `CONFIG_FILE=config.<variant>.env`, or caller env vars.
+Bare subpaths resolve automatically under `MODEL_ROOT`, `tools/gguf_preflight.py` validates GGUF
+headers before launch, and Patch 04 (`GGML_CUDA_SM75_MMVQ_MAX_N=auto`) applies a Turing SM75
+per-quant crossover across all 18 MMQ-supported types (lifting end-to-end 32K code decode by
+**+40.3%** on `Q4_K_M` and **+48.4%** on `Q6_K` vs. stock MMVQ at `N=8`). Non-native `BF16` and
+`NVFP4` tensors (for example Unsloth `dflash-BF16` / `dflash-NVFP4`) also run cleanly via
+compatibility fallback without SM75-specific optimization.
+
+### Validated variants (262K `Q8_0` KV, TP2 DFlash2-7, PP2 GPU vision `64–4096`, cold 1,024 output)
+
+| Variant (`TARGET` · `DRAFT` · `MMPROJ`) | 32K code | 128K code | 32K prose | 128K prose | Peak VRAM (`GPU0 / GPU1`) | 4.2 MP OCR |
+| --- | ---: | ---: | ---: | ---: | ---: | :---: |
+| **Unsloth `Q8_0`** · `unsloth/dflash-Q8_0` · `mmproj-Q8_0` *(recommended projector)* | **1,342.4 / 76.09** | **1,139.6 / 61.47** | **1,346.1 / 50.64** | **1,139.2 / 38.40** | **19.78 / 20.00 GiB** (`1,760 / 1,534 MiB` free)* | **PASS (`10.7 s`)** |
+| **AtomicChat Uncensored `Q8_0`** *(default)* · `AtomicChat/dflash-Q8_0` · `mmproj-F16` | **1,344.6 / 73.12** | **1,143.5 / 66.13** | **1,345.6 / 50.80** | **1,142.9 / 45.67** | 20.34 / 20.55 GiB (`1,182 / 968 MiB` free) | **PASS (`14.6 s`)** |
+| **AtomicChat Uncensored `Q4_K_M`** (`15.8 GiB`) · `AtomicChat/dflash-Q8_0` · `mmproj-F16` | **1,249.4 / 86.31** | **1,066.9 / 78.26** | **1,249.3 / 56.42** | **1,067.5 / 52.91** | **14.84 / 15.07 GiB** (`6,818 / 6,580 MiB` free) | PASS |
+| **HauhauCS Aggressive `Q6_K_P`** (`24.6 GiB`) · `HauhauCS/dflash-Q8_0` · `mmproj-f16` | 1,255.3 / 69.46 | 1,076.2 / 62.64 | 1,260.4 / 48.74 | 1,077.4 / 46.13 | 19.00 / 19.31 GiB (`2,562 / 2,236 MiB` free) | **PASS (`15.3 s`)** |
+| **HauhauCS Aggressive `Q6_K_P`** · `HauhauCS/dflash-Q4_K` (`1.53 GiB`) · `mmproj-f16` | 1,252.4 / 70.35 | 1,075.9 / 62.70 | 1,259.3 / 48.68 | 1,076.4 / 44.19 | 18.33 / 18.60 GiB (`3,242 / 2,966 MiB` free) | PASS |
+| **Abiray Abliterated `Q6_K`** (`21.9 GiB`) · `AtomicChat/dflash-Q8_0` · `mmproj-BF16` | 1,197.5 / 73.85 | 1,032.2 / 67.38 | 1,201.7 / 49.15 | 1,032.9 / 50.05 | 17.68 / 17.96 GiB (`3,906 / 3,622 MiB` free) | **PASS (`14.5 s`)** |
+| *Abiray Abliterated `Q6_K` target-only (`DRAFT_ENABLED=0`)* · `mmproj-BF16` | *1,210.6 / 33.73* | *1,032.9 / 25.46* | *1,208.5 / 33.69* | *1,033.3 / 25.46* | *15.67 / 15.72 GiB (`5,970 / 5,912 MiB` free)* | *PASS* |
+
+*\*Unsloth `Q8_0` text rates were measured with `mmproj-BF16` (`20.43 / 20.66 GiB`); switching to `unsloth/mmproj-Q8_0` (`1.91 GiB`) runs 4.2 MP PP2 OCR **29% faster** (`10.73 s` vs. `14.53–14.57 s`, identical `ORBIT 7319` output) while freeing **`+730 MiB/GPU`** (`20,254 / 20,480 MiB` peak = `1,760 / 1,534 MiB` free). `unsloth/mmproj-Q4_K_M` (`1.55 GiB`) also passes OCR (`11.44 s`, `1,958 / 1,696 MiB` free).*
+
+All five validated variant blocks are pre-populated as commented presets inside
+[`config.env.example`](config.env.example) for one-step comment-in/out switching. To toggle between
+e.g. Unsloth (daily driver) and AtomicChat (uncensored) without editing `config.env`, create a
+Git-ignored sibling file `routes/muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp/config.atomic.env`:
+
+```bash
+source "${ROUTE_DIR}/config.env"
+TARGET_MODEL=AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF/Muse-Glimmer-1.5-30B-Uncensored-Q8_0.gguf
+VISION_MODEL=AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF/mmproj-Muse-Glimmer-1.5-30B-Uncensored-F16.gguf
+DRAFT_MODEL=AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf
+SERVED_NAME=muse-glimmer-1.5-30b-atomic-q8
+```
+
+Then launch either one with the same shared `--cache-disk` directory (entries are keyed by
+model/mmproj/draft identity automatically):
+
+```bash
+bash launcher.sh --route muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp                             # default config.env
+CONFIG_FILE=config.atomic.env bash launcher.sh --route muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp
+```
+
 ## Download weights
 
 ```bash

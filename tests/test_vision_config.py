@@ -72,7 +72,7 @@ class VisionConfig(unittest.TestCase):
                 (folder/name).touch()
             (folder/'pack/tokenizer').mkdir(parents=True)
             (folder/'engine-libs').mkdir();(folder/'cuda-libs').mkdir()
-            settings=dict(VISION_MODE='gpu',SERVER_BIN=str(folder/'worker'),VISION_BIN=str(folder/'reader'),
+            settings=dict(VISION_MODE='gpu',GPU_PREFLIGHT='off',SERVER_BIN=str(folder/'worker'),VISION_BIN=str(folder/'reader'),
                           TARGET_MODEL=str(folder/'target.gguf'),MMPROJ=str(folder/'projector.gguf'),
                           DRAFT_PACK=str(folder/'draft.pack'),PACK_DIR=str(folder/'pack'),
                           ENGINE_LIBRARY_PATH=str(folder/'engine-libs'),VISION_LIBRARY_PATH=str(folder/'cuda-libs'))

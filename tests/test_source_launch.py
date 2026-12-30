@@ -29,7 +29,8 @@ class WorktreeLaunch(unittest.TestCase):
                        UPSTREAM_MANIFEST=str(ROOT / "engines/strata/upstream.json"), STRATA_SOURCE_DIR=str(source),
                        RUNTIME_DIR=str(folder / "runtime"), SERVER_BIN=str(folder / "native"),
                        TARGET_MODEL=str(folder / "target.gguf"), PACK_DIR=str(folder / "pack"),
-                       DRAFT_PACK=str(folder / "draft.pack"), ENGINE_LIBRARY_PATH=str(folder), VISION_MODE="off")
+                       DRAFT_PACK=str(folder / "draft.pack"), ENGINE_LIBRARY_PATH=str(folder), VISION_MODE="off",
+                       GPU_PREFLIGHT="off")
             done = subprocess.run(
                 ["bash", str(ROOT / "routes/qwen3.8fn-sm75-2gpu-tp2-strata/serve.sh")],
                 env=env, capture_output=True, text=True,

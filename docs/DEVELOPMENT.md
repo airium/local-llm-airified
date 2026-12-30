@@ -83,8 +83,12 @@ bash build.sh --engine llama-cpp
 ```
 
 Never reuse another worktree's CMake build directory, and never switch a live vendor checkout
-underneath a running server. To serve an experiment, pass `CONFIG_FILE=/path/to/experiment.env` with
-isolated `SERVER_BIN`, `RUNTIME_DIR`, `PORT`, and cache directories.
+underneath a running server. To serve an experiment or switch model variants, pass
+`CONFIG_FILE=config.<variant>.env` (resolved inside the route directory and ignored by Git via
+`routes/*/config.*.env`) or `CONFIG_FILE=/path/to/experiment.env` with isolated `SERVER_BIN`,
+`RUNTIME_DIR`, `PORT`, and cache directories. Caller env vars always win over `CONFIG_FILE` and
+`config.env`, and CLI flags are intentionally restricted to core model-free overrides
+(`--profile`, `--gpu`, `--port`, `--host`, `--vision`, `--print-config`).
 
 ## Tests
 
@@ -93,10 +97,11 @@ isolated `SERVER_BIN`, `RUNTIME_DIR`, `PORT`, and cache directories.
 ```
 
 The test suite covers route discovery across both engines, `launcher.sh` CLI/TUI command building,
-per-route config precedence, default-template parity, `MAX_CONTEXT` bounds, `gpu_preflight` 3-tier
-policy and busy-GPU abort across both engines, `engines/llama-cpp/build.sh` CMake relocation
-recovery, multi-engine patch workflow, Strata profile rendering, persistence/streaming, vision
-config, and EPYC/NPS4 NUMA lifecycle. Tests do not load model weights.
+per-route config and `CONFIG_FILE` precedence, default-template parity, `tools/gguf_preflight.py`
+header/architecture/shard validation, `MAX_CONTEXT` bounds, `gpu_preflight` 3-tier policy and
+busy-GPU abort across both engines, `engines/llama-cpp/build.sh` CMake relocation recovery,
+multi-engine patch workflow, Strata profile rendering, persistence/streaming, vision config, and
+EPYC/NPS4 NUMA lifecycle. Tests do not load model weights.
 
 ## Strata diagnostics
 

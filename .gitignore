@@ -4,6 +4,7 @@ __pycache__/
 build/
 config.env
 routes/*/config.env
+routes/*/config.*.env
 runtime/
 routes/*/runtime/
 .cache/

@@ -29,6 +29,23 @@ def path(name, default):
     return str((ROOT / p).resolve() if not p.is_absolute() else p)
 
 
+def model_path(name, default, model_root: Path):
+    raw = os.environ.get(name)
+    raw = raw.strip() if raw is not None else ""
+    if not raw:
+        raw = default
+    p = Path(raw).expanduser()
+    if p.is_absolute():
+        return str(p.resolve())
+    if raw.startswith(("./", "../", "runtime/")):
+        return str((ROOT / p).resolve())
+    under_models = (model_root / p).resolve()
+    under_root = (ROOT / p).resolve()
+    if under_models.exists() or not under_root.exists():
+        return str(under_models)
+    return str(under_root)
+
+
 def integer(name, default, minimum=1):
     try:
         value = int(os.environ.get(name, str(default)))
@@ -131,8 +148,8 @@ else:
     default_profile_bin = str(SOURCE / "data/expert-profile.bin")
     default_served_name = "orcarouter-qwen3.8-flash-next-q4-k-m"
     default_mmproj = None
-first = path("TARGET_MODEL", default_model)
-ple_gguf = path("PLE_GGUF", default_ple if default_ple is not None else first)
+first = model_path("TARGET_MODEL", default_model, model_root)
+ple_gguf = model_path("PLE_GGUF", default_ple if default_ple is not None else first, model_root)
 pack = path("PACK_DIR", default_pack)
 draft = path("DRAFT_PACK", default_draft)
 mtp_dir = path("MTP_DIR", default_mtp)
@@ -346,7 +363,7 @@ if vision_mode not in ("off", "cpu", "gpu"):
     raise SystemExit("VISION_MODE must be off, cpu or gpu")
 if vision_mode != "off":
     vision_bin = path("VISION_BIN", "build/strata/vision-sm75/bin/strata-vision")
-    projector = path("MMPROJ", default_mmproj if default_mmproj is not None else str(Path(first).parent / "mmproj-Qwen3.8-Flash-Next-Uncensored-F16.gguf"))
+    projector = model_path("MMPROJ", default_mmproj if default_mmproj is not None else str(Path(first).parent / "mmproj-Qwen3.8-Flash-Next-Uncensored-F16.gguf"), model_root)
     # auto: the per-image budget follows the reader's device (CPU encoding cost grows steeply with size)
     cap = os.environ.get("VISION_MAX_TOKENS", "auto").strip().lower() or "auto"
     limit = (4096 if vision_mode == "gpu" else 1024) if cap == "auto" else integer("VISION_MAX_TOKENS", 1024)

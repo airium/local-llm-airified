@@ -1,5 +1,6 @@
 {
   "engine": "llama-cpp",
+  "expected_arch": "muse-glimmer",
   "context": 262144,
   "max_context": 1048576,
   "batch": 2048,
@@ -42,7 +43,7 @@
     "GGML_META_LAZY_COMM": "1",
     "LLAMA_DFLASH_MODE_RESERVE": "1",
     "LLAMA_DFLASH_SWA_PREFILL_SKIP": "1",
-    "GGML_CUDA_SM75_MMVQ_MAX_N": "4",
+    "GGML_CUDA_SM75_MMVQ_MAX_N": "auto",
     "GGML_CUDA_SM75_FA_D128_OPT": "1",
     "GGML_CUDA_SM75_FA_Q8_D128": "1",
     "GGML_CUDA_SM75_FA_Q8_D128_MAX_Q": "64"

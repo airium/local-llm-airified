@@ -439,6 +439,7 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                 base_env.update(
                     PYTHON_BIN=sys.executable,
                     RUNTIME_DIR=str(Path(temp) / route["id"]),
+                    GPU_PREFLIGHT="off",
                 )
                 r_default = subprocess.run(
                     ["bash", route["serve_sh"], "--print-config"],

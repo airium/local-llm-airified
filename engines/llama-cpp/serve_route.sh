@@ -9,14 +9,14 @@
 
 set -euo pipefail
 
-# Parse wrapper flags before sourcing configs so CLI flags always win.
+# Parse strictly core model-free wrapper flags before sourcing configs so CLI flags always win.
+# Tuning and model selection (MAX_CONTEXT, PARALLEL, TARGET_MODEL, VISION_MODEL, DRAFT_MODEL, etc.)
+# use config.env (or CONFIG_FILE) and identically named environment variables.
 cli_vision=""
 cli_profile=""
 cli_gpu=""
 cli_port=""
 cli_host=""
-cli_max_context=""
-cli_parallel=""
 passthrough=()
 while (($#)); do
   case "$1" in
@@ -40,18 +40,6 @@ while (($#)); do
       [[ $# -ge 2 && "$2" != -* ]] || { echo "serve.sh: --host needs a host address" >&2; exit 2; }
       cli_host=$2; shift 2 ;;
     --host=*) cli_host=${1#--host=}; shift ;;
-    --max-context)
-      [[ $# -ge 2 && "$2" != -* ]] || { echo "serve.sh: --max-context needs a token count" >&2; exit 2; }
-      cli_max_context=$2; shift 2 ;;
-    --max-context=*) cli_max_context=${1#--max-context=}; shift ;;
-    --parallel)
-      [[ $# -ge 2 && "$2" != -* ]] || { echo "serve.sh: --parallel needs a slot count" >&2; exit 2; }
-      cli_parallel=$2; shift 2 ;;
-    --parallel=*) cli_parallel=${1#--parallel=}; shift ;;
-    --vram-reserve-mib)
-      [[ $# -ge 2 && "$2" != -* ]] || { echo "serve.sh: --vram-reserve-mib expects a value" >&2; exit 2; }
-      shift 2 ;;
-    --vram-reserve-mib=*) shift ;;
     *) passthrough+=("$1"); shift ;;
   esac
 done
@@ -60,51 +48,55 @@ set -- ${passthrough[@]+"${passthrough[@]}"}
 # Expose REPO_ROOT for compatibility with llama-cpp-airified config.env expressions.
 REPO_ROOT="$ROOT"
 
-if [[ -n "${CONFIG_FILE:-}" ]]; then
-  set -a
-  [[ ! -f "$CONFIG_FILE" ]] || source "$CONFIG_FILE"
-  set +a
-else
-  _caller_keys=(
-    PROFILE GPU_DEVICES HOST PORT SERVED_NAME MAX_CONTEXT CONTEXT PARALLEL KV_UNIFIED
-    GPU_PREFLIGHT GPU_BUSY_ABORT_MIB
-    BATCH UBATCH SPLIT_MODE TENSOR_SPLIT KV_TYPE_K KV_TYPE_V CPU_THREADS REASONING VERBOSITY
-    DRAFT_ENABLED DRAFT_QUANT DRAFT_MODEL DRAFT_MODEL_SUBPATH DRAFT_TOKENS DRAFT_UBATCH DRAFT_DEVICE
-    DRAFT_TYPE_K DRAFT_TYPE_V SPEC_TYPE TARGET_TENSOR_OVERRIDES DRAFT_TENSOR_OVERRIDES
-    VISION_MODE VISION_DEVICE VISION_GPU VISION_MODEL IMAGE_MIN_TOKENS IMAGE_MAX_TOKENS
-    PERSISTENT_CACHE KV_CACHE_DIR KV_CACHE_RAM_MIB KV_CACHE_MAX_MIB KV_CACHE_TARGET_MIB KV_CACHE_MIN_FREE_MIB KV_CACHE_MIN_TOKENS
-    MODEL_ROOT TARGET_MODEL SERVER_BIN RUNTIME_DIR PYTHON_BIN NCCL_ROOT UPSTREAM_MANIFEST LLAMA_CPP_SOURCE_DIR
-    GGML_META_ASYNC_BROADCAST GGML_META_LAZY_COMM LLAMA_DFLASH_MODE_RESERVE LLAMA_DFLASH_SWA_PREFILL_SKIP
-    GGML_CUDA_SM75_Q8_FUSION GGML_CUDA_SM75_Q8_FUSION_MAX_Q GGML_CUDA_SM75_PREFILL_GQA
-    GGML_CUDA_SM75_PREFILL_Q_SHARED GGML_CUDA_SM75_MASK_ALIAS GGML_CUDA_SM75_META_GATHER
-    GGML_CUDA_SM75_MMVQ_MAX_N GGML_CUDA_SM75_FA_D128_OPT GGML_CUDA_SM75_FA_Q8_D128 GGML_CUDA_SM75_FA_Q8_D128_MAX_Q
-  )
-  declare -A _caller_env=()
-  for _k in "${_caller_keys[@]}"; do
-    if [[ -n "${!_k+x}" ]]; then
-      _caller_env["$_k"]="${!_k}"
-    fi
-  done
-
-  if [[ -f "${ROUTE_DIR}/config.env" ]]; then
-    set -a
-    source "${ROUTE_DIR}/config.env"
-    set +a
+# Capture explicit caller environment overrides before sourcing any config file
+# so precedence is always: profile defaults -> config file -> caller env -> core CLI flags.
+_caller_keys=(
+  PROFILE GPU_DEVICES HOST PORT SERVED_NAME MAX_CONTEXT CONTEXT PARALLEL KV_UNIFIED
+  GPU_PREFLIGHT GPU_BUSY_ABORT_MIB
+  BATCH UBATCH SPLIT_MODE TENSOR_SPLIT KV_TYPE_K KV_TYPE_V CPU_THREADS REASONING VERBOSITY
+  DRAFT_ENABLED DRAFT_QUANT DRAFT_MODEL DRAFT_MODEL_SUBPATH DRAFT_TOKENS DRAFT_UBATCH DRAFT_DEVICE
+  DRAFT_TYPE_K DRAFT_TYPE_V SPEC_TYPE TARGET_TENSOR_OVERRIDES DRAFT_TENSOR_OVERRIDES
+  VISION_MODE VISION_DEVICE VISION_GPU VISION_MODEL IMAGE_MIN_TOKENS IMAGE_MAX_TOKENS
+  PERSISTENT_CACHE KV_CACHE_DIR KV_CACHE_RAM_MIB KV_CACHE_MAX_MIB KV_CACHE_TARGET_MIB KV_CACHE_MIN_FREE_MIB KV_CACHE_MIN_TOKENS
+  MODEL_ROOT TARGET_MODEL SERVER_BIN RUNTIME_DIR PYTHON_BIN NCCL_ROOT UPSTREAM_MANIFEST LLAMA_CPP_SOURCE_DIR
+)
+declare -A _caller_env=()
+for _k in "${_caller_keys[@]}"; do
+  if [[ -n "${!_k+x}" ]]; then
+    _caller_env["$_k"]="${!_k}"
   fi
+done
+while IFS= read -r _k; do
+  [[ -n "$_k" ]] && _caller_env["$_k"]="${!_k}"
+done < <(compgen -e GGML_ LLAMA_ || true)
 
-  for _k in "${!_caller_env[@]}"; do
-    printf -v "$_k" '%s' "${_caller_env[$_k]}"
-    export "$_k"
-  done
+_cfg_path=""
+if [[ -n "${CONFIG_FILE:-}" ]]; then
+  if [[ -f "$CONFIG_FILE" ]]; then
+    _cfg_path="$CONFIG_FILE"
+  elif [[ "$CONFIG_FILE" != */* && -f "${ROUTE_DIR}/${CONFIG_FILE}" ]]; then
+    _cfg_path="${ROUTE_DIR}/${CONFIG_FILE}"
+  fi
+elif [[ -f "${ROUTE_DIR}/config.env" ]]; then
+  _cfg_path="${ROUTE_DIR}/config.env"
 fi
+
+if [[ -n "$_cfg_path" ]]; then
+  set -a
+  source "$_cfg_path"
+  set +a
+fi
+
+for _k in "${!_caller_env[@]}"; do
+  printf -v "$_k" '%s' "${_caller_env[$_k]}"
+  export "$_k"
+done
 
 [[ -z "$cli_vision" ]] || VISION_MODE=$cli_vision
 [[ -z "$cli_profile" ]] || PROFILE=$cli_profile
 [[ -z "$cli_gpu" ]] || GPU_DEVICES=$cli_gpu
 [[ -z "$cli_port" ]] || PORT=$cli_port
 [[ -z "$cli_host" ]] || HOST=$cli_host
-[[ -z "$cli_max_context" ]] || MAX_CONTEXT=$cli_max_context
-[[ -z "$cli_parallel" ]] || PARALLEL=$cli_parallel
 
 case "${VISION_MODE:-}" in
   ""|off|cpu|gpu) ;;

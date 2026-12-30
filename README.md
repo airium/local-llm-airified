@@ -94,7 +94,7 @@ README.
 | Engine | Upstream Pin | Patch Series | Build Outputs |
 | --- | --- | --- | --- |
 | **Strata** (`engines/strata/`) | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5) (engine `0.1.78`) | [9 modular patches](engines/strata/patches/README.md): NVLink TP2, SM75 CUDA/HC kernels, v2 multi-rank persistence, automatic prefixes, EPYC/NPS4 placement & lifecycle, multi-replica NUMA shared arena, `--kv-grow` guard, Qwen4 `q4_lite` & SM75 Q8_0 | `build/strata/sm75/strata`, `build/strata/sm75-q4lite/strata`, `build/strata/vision-sm75/bin/strata-vision` |
-| **llama.cpp** (`engines/llama-cpp/`) | [`5aeac37a`](https://github.com/ggml-org/llama.cpp/tree/5aeac37a35b44fde4bdffaec9159f2fcb253b622) (Qwen3.8-27B) · [`38eff1303`](https://github.com/ggml-org/llama.cpp/tree/38eff1303a14f3a2e8fd0f8a3258622b5d633299) (Muse Glimmer 1.5) | [7 patches (`5aeac37a`)](engines/llama-cpp/patches/README.md) · [7 patches (`38eff1303`)](engines/llama-cpp/patches-38eff1303/README.md): SM75 Q8/GQA-16 attention, MMVQ threshold, TP2 shared-head DFlash2 + shared NCCL comm, PP2 multi-GPU `libmtmd` vision, SWA prefill skip, speculative context-end, lazy collectives, persistent SSD caching | `build/llama-cpp/sm75-q8-persist/bin/llama-server`, `build/llama-cpp/sm75-muse-glimmer/bin/llama-server` |
+| **llama.cpp** (`engines/llama-cpp/`) | [`5aeac37a`](https://github.com/ggml-org/llama.cpp/tree/5aeac37a35b44fde4bdffaec9159f2fcb253b622) (Qwen3.8-27B) · [`38eff1303`](https://github.com/ggml-org/llama.cpp/tree/38eff1303a14f3a2e8fd0f8a3258622b5d633299) (Muse Glimmer 1.5) | [7 patches (`5aeac37a`)](engines/llama-cpp/patches/README.md) · [7 patches (`38eff1303`)](engines/llama-cpp/patches-38eff1303/README.md): SM75 Q8/GQA-16 attention, generalized 18-quant SM75 MMVQ/MMQ table (`auto`), TP2 shared-head DFlash2 + shared NCCL comm, PP2 multi-GPU `libmtmd` vision, SWA prefill skip, speculative context-end, lazy collectives, persistent SSD caching | `build/llama-cpp/sm75-q8-persist/bin/llama-server`, `build/llama-cpp/sm75-muse-glimmer/bin/llama-server` |
 
 ## Assumed Environment
 
@@ -175,17 +175,32 @@ bash launcher.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp --gpu 2,3           
 Every route also runs standalone via `bash routes/<route-id>/serve.sh`. **Run as your normal user,
 not with `sudo`.**
 
-### Per-route `config.env`
+### Per-route `config.env` & Model Switching
 
-Each route has an optional, Git-ignored `routes/<route-id>/config.env` (template matching built-in
-defaults: `routes/<route-id>/config.env.example`). Precedence is uniform across every engine:
+Each route has an optional, Git-ignored `routes/<route-id>/config.env` copied from its richly
+documented `routes/<route-id>/config.env.example` (whose uncommented keys match built-in defaults
+and include commented-out blocks for every validated model/quant variant). Precedence is uniform
+across every engine:
 
 1. **Built-in profile defaults** (JSON profiles inheriting shared presets under `engines/<engine>/presets/`)
-2. **Per-route `routes/<route-id>/config.env`** (optional, ignored by Git)
-3. **Caller environment variables and CLI flags** (`--profile`, `--gpu`, `--port`, `--host`,
-   `--vision`, `--max-context`, and Strata's `--vram-reserve-mib`)
+2. **Per-route `routes/<route-id>/config.env`** (or `CONFIG_FILE`; Git ignores both `config.env` and `routes/*/config.*.env`)
+3. **Caller environment variables** (using the exact same key names as `config.env`, e.g. `TARGET_MODEL`, `VISION_MODEL`, `DRAFT_MODEL`, `MAX_CONTEXT`, `PARALLEL`, `VRAM_RESERVE_MIB`)
+4. **Core model-free CLI flags** (`--profile`, `--gpu`, `--port`, `--host`, `--vision`, `--print-config`)
 
-Setting `CONFIG_FILE=/path/to/file.env` loads only that file for isolated experiments.
+To switch checkpoints or quantizations cleanly without editing `config.env`:
+
+- **One-off via env vars** (bare subpaths resolve automatically under `MODEL_ROOT`):
+  ```bash
+  TARGET_MODEL=unsloth/Muse-Glimmer-1.5-30B-GGUF/Muse-Glimmer-1.5-30B-Q8_0.gguf \
+  VISION_MODEL=unsloth/Muse-Glimmer-1.5-30B-GGUF/mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf \
+  DRAFT_MODEL=unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf \
+  bash launcher.sh --route muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp
+  ```
+- **Repeatable via sibling `CONFIG_FILE`** (create Git-ignored `routes/<route-id>/config.<variant>.env` starting with `source "${ROUTE_DIR}/config.env"` plus only the model overrides):
+  ```bash
+  CONFIG_FILE=config.atomic.env bash launcher.sh --route muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp
+  ```
+  Bare `CONFIG_FILE` names resolve inside the route directory, and caller env vars still win over `CONFIG_FILE`.
 
 ## Shared Capabilities
 
@@ -193,14 +208,19 @@ Setting `CONFIG_FILE=/path/to/file.env` loads only that file for isolated experi
   `nvidia-smi` (`memory.used` + `pmon` compute/graphics processes) before launching either engine.
   Aborts before weight loading if a target GPU exceeds `GPU_BUSY_ABORT_MIB` (default `1536 MiB`),
   reporting GPU index, memory used, and offending PIDs. On Strata routes (`VRAM_RESERVE_MIB=auto`),
-  dedicated idle GPUs (`≤64 MiB`, 0 procs) automatically use `--vram-reserve-mib 256` while shared
-  desktop GPUs keep `700 MiB`. Set `GPU_PREFLIGHT=off` to bypass.
+  dedicated idle GPUs (`≤64 MiB`, 0 procs) automatically pass `--vram-reserve-mib 256` to the engine
+  while shared desktop GPUs keep `700 MiB`. Set `GPU_PREFLIGHT=off` to bypass.
+- **Lightweight GGUF preflight (`tools/gguf_preflight.py`):** Reads only GGUF headers (zero weight
+  I/O) before launch to catch wrong-architecture checkpoints, missing multi-shard splits, and
+  swapped target/mmproj/draft files, while emitting non-fatal SM75 advisories for non-native
+  `BF16` / `NVFP4` tensors.
 - **Model-aware `MAX_CONTEXT` override:** Default stays `262144` (256K), validated defensively
   against each model's native context ceiling (`262144` for Flash-Next and Qwen3.8-27B; `1048576`
   for Qwen4-35B-A3B and Muse Glimmer 1.5 30B).
 - **Automatic persistent prefix caches:** Both Strata (`v2` native sessions under
   `../strata-kv-caches`) and `llama.cpp` (deduplicated SSD chunks under
-  `../llama-cpp-kv-caches/prefix-v1`) reuse long prefixes across restarts automatically.
+  `../llama-cpp-kv-caches/prefix-v1` or `muse-glimmer-1.5`) key entries by model/mmproj/draft
+  identity so switching models inside one cache directory is safe and automatic.
 - **Vision input (`--vision off|cpu|gpu`):** Uniform CLI switch across Strata (`strata-vision`)
   and `llama.cpp` (`--mmproj` + `--mmproj-offload`/`--no-mmproj-offload`).
 - **EPYC/NPS4 CPU placement (Strata):** Automatic four-node NUMA expert placement and owned-PID

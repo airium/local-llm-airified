@@ -72,7 +72,7 @@
 | 引擎 | 上游锁定版本 | 补丁系列 | 构建产物 |
 | --- | --- | --- | --- |
 | **Strata**（`engines/strata/`） | [`3c18849d`](https://github.com/Niko1221/Strata/tree/3c18849d1ec6a9d737c05a691b0f339f502da6e5)（引擎 `0.1.78`） | [9 个模块化补丁](engines/strata/patches/README.md)：NVLink TP2、SM75 CUDA/HC 内核、v2 多卡持久化、自动前缀、EPYC/NPS4 布局与生命周期、多副本 NUMA 共享 arena、`--kv-grow` 保护、Qwen4 `q4_lite` 与 SM75 Q8_0 | `build/strata/sm75/strata`、`build/strata/sm75-q4lite/strata`、`build/strata/vision-sm75/bin/strata-vision` |
-| **llama.cpp**（`engines/llama-cpp/`） | [`5aeac37a`](https://github.com/ggml-org/llama.cpp/tree/5aeac37a35b44fde4bdffaec9159f2fcb253b622)（Qwen3.8-27B）· [`38eff1303`](https://github.com/ggml-org/llama.cpp/tree/38eff1303a14f3a2e8fd0f8a3258622b5d633299)（Muse Glimmer 1.5） | [7 个补丁（`5aeac37a`）](engines/llama-cpp/patches/README.md) · [7 个补丁（`38eff1303`）](engines/llama-cpp/patches-38eff1303/README.md)：SM75 Q8/GQA-16 注意力、MMVQ 阈值、TP2 共享头 DFlash2 与共享 NCCL 通信、PP2 多卡 `libmtmd` 视觉、SWA 预填充跳过、推测边界修正、懒初始化通信、SSD 持久化前缀缓存 | `build/llama-cpp/sm75-q8-persist/bin/llama-server`、`build/llama-cpp/sm75-muse-glimmer/bin/llama-server` |
+| **llama.cpp**（`engines/llama-cpp/`） | [`5aeac37a`](https://github.com/ggml-org/llama.cpp/tree/5aeac37a35b44fde4bdffaec9159f2fcb253b622)（Qwen3.8-27B）· [`38eff1303`](https://github.com/ggml-org/llama.cpp/tree/38eff1303a14f3a2e8fd0f8a3258622b5d633299)（Muse Glimmer 1.5） | [7 个补丁（`5aeac37a`）](engines/llama-cpp/patches/README.md) · [7 个补丁（`38eff1303`）](engines/llama-cpp/patches-38eff1303/README.md)：SM75 Q8/GQA-16 注意力、泛化 18 量化类型 SM75 MMVQ/MMQ 阈值表（`auto`）、TP2 共享头 DFlash2 与共享 NCCL 通信、PP2 多卡 `libmtmd` 视觉、SWA 预填充跳过、推测边界修正、懒初始化通信、SSD 持久化前缀缓存 | `build/llama-cpp/sm75-q8-persist/bin/llama-server`、`build/llama-cpp/sm75-muse-glimmer/bin/llama-server` |
 
 ## 假定环境
 
@@ -146,21 +146,36 @@ bash launcher.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp --gpu 2,3           
 
 每条路线也可独立运行 `bash routes/<route-id>/serve.sh`。**请以普通用户运行，不要使用 `sudo`。**
 
-### 按路线独立的 `config.env`
+### 按路线独立的 `config.env` 与模型切换
 
-每条路线支持独立的、Git 忽略的 `routes/<route-id>/config.env`（同目录 `config.env.example` 与内置默认值完全一致），所有引擎遵循统一优先级：
+每条路线支持独立的、Git 忽略的 `routes/<route-id>/config.env`，可由详细注释的 `routes/<route-id>/config.env.example` 复制而来（未注释项与内置默认值完全一致，并附有各已验证模型/量化变体的注释块，便于取消注释直接切换）。所有引擎遵循统一优先级：
 
 1. **内置配置档默认值**（继承 `engines/<engine>/presets/` 下的共享 JSON 预设）
-2. **各路线 `routes/<route-id>/config.env`**（可选，Git 忽略）
-3. **调用方环境变量与 CLI 参数**（`--profile`、`--gpu`、`--port`、`--host`、`--vision`、`--max-context` 以及 Strata 的 `--vram-reserve-mib`）
+2. **各路线 `routes/<route-id>/config.env`**（或 `CONFIG_FILE`；Git 同时忽略 `config.env` 与 `routes/*/config.*.env`）
+3. **调用方环境变量**（与 `config.env` 键名完全一致，如 `TARGET_MODEL`、`VISION_MODEL`、`DRAFT_MODEL`、`MAX_CONTEXT`、`PARALLEL`、`VRAM_RESERVE_MIB`）
+4. **核心通用 CLI 参数**（`--profile`、`--gpu`、`--port`、`--host`、`--vision`、`--print-config`）
 
-指定 `CONFIG_FILE=/path/to/file.env` 时仅加载该文件，便于隔离实验。
+无需修改 `config.env` 即可快速切换模型或量化版本：
+
+- **一次性环境变量覆盖**（相对子路径自动在 `MODEL_ROOT` 下解析）：
+  ```bash
+  TARGET_MODEL=unsloth/Muse-Glimmer-1.5-30B-GGUF/Muse-Glimmer-1.5-30B-Q8_0.gguf \
+  VISION_MODEL=unsloth/Muse-Glimmer-1.5-30B-GGUF/mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf \
+  DRAFT_MODEL=unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf \
+  bash launcher.sh --route muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp
+  ```
+- **可复用同级 `CONFIG_FILE`**（创建 Git 忽略的 `routes/<route-id>/config.<variant>.env`，首行 `source "${ROUTE_DIR}/config.env"` 后仅写模型覆盖项）：
+  ```bash
+  CONFIG_FILE=config.atomic.env bash launcher.sh --route muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp
+  ```
+  裸文件名 `CONFIG_FILE` 自动在路线目录内解析，且调用方环境变量优先级始终高于 `CONFIG_FILE`。
 
 ## 共享能力
 
-- **启动前 GPU 占用保护（`GPU_PREFLIGHT=auto`）：** 启动前通过 `nvidia-smi`（显存占用 + `pmon` 计算/图形进程）检查全部目标 GPU；若占用超过 `GPU_BUSY_ABORT_MIB`（默认 `1536 MiB`），在加载权重前中止并输出 GPU 编号与占用进程。在 Strata 路线上（`VRAM_RESERVE_MIB=auto`），独享空闲显卡（`≤64 MiB` 且 0 进程）自动使用 `--vram-reserve-mib 256`，轻度桌面占用保留 `700 MiB`。设 `GPU_PREFLIGHT=off` 可跳过。
+- **启动前 GPU 占用保护（`GPU_PREFLIGHT=auto`）：** 启动前通过 `nvidia-smi`（显存占用 + `pmon` 计算/图形进程）检查全部目标 GPU；若占用超过 `GPU_BUSY_ABORT_MIB`（默认 `1536 MiB`），在加载权重前中止并输出 GPU 编号与占用进程。在 Strata 路线上（`VRAM_RESERVE_MIB=auto`），独享空闲显卡（`≤64 MiB` 且 0 进程）自动向引擎传入 `--vram-reserve-mib 256`，轻度桌面占用保留 `700 MiB`。设 `GPU_PREFLIGHT=off` 可跳过。
+- **轻量 GGUF 头文件预检（`tools/gguf_preflight.py`）：** 启动前仅解析 GGUF 头部（零权重 I/O），提前拦截架构不匹配、多分片缺失与目标/视觉/草稿文件错配，并对 SM75 非原生 `BF16`/`NVFP4` 张量输出非致命提示。
 - **按模型校验的 `MAX_CONTEXT` 覆盖：** 默认保持 `262144`（256K），按模型原生上下文上限做防御性校验（Flash-Next 与 Qwen3.8-27B 最高 `262144`，Qwen4-35B-A3B 与 Muse Glimmer 1.5 30B 最高 `1048576`）。
-- **自动持久化前缀缓存：** Strata（`v2` 原生会话，默认 `../strata-kv-caches`）与 `llama.cpp`（去重 SSD 分块，默认 `../llama-cpp-kv-caches/prefix-v1`）均支持跨重启自动前缀复用。
+- **自动持久化前缀缓存：** Strata（`v2` 原生会话，默认 `../strata-kv-caches`）与 `llama.cpp`（去重 SSD 分块，默认 `../llama-cpp-kv-caches/prefix-v1` 或 `muse-glimmer-1.5`）均按模型/视觉/草稿标识隔离缓存，同一缓存目录下切换模型完全安全。
 - **统一视觉开关（`--vision off|cpu|gpu`）：** 在 Strata（`strata-vision`）与 `llama.cpp`（`--mmproj`）上均使用相同参数切换。
 - **EPYC/NPS4 CPU 布局（Strata）：** 检测到符合条件的单路四节点 EPYC 拓扑时自动启用分节点专家放置与专属 PID `numad` 租约（`CPU_NUMA_POLICY=auto`，设 `off` 可关闭）。
 

@@ -17,6 +17,11 @@ try:
 except ImportError:
     gpu_preflight = None
 
+try:
+    import gguf_preflight
+except ImportError:
+    gguf_preflight = None
+
 DEFAULT_ROUTE = "qwen3.8-27b-sm75-2gpu-tp2-llamacpp"
 MIN_CONTEXT = 4096
 
@@ -25,6 +30,29 @@ def resolve_path(name: str, default: str) -> str:
     raw = os.environ.get(name) or default
     p = Path(raw).expanduser()
     return str((ROOT / p).resolve() if not p.is_absolute() else p)
+
+
+def resolve_model_path(name: str, default_subpath: str, model_root: Path, *, placeholders: dict[str, str] | None = None) -> str:
+    """Resolve model GGUF path: bare subpaths resolve under MODEL_ROOT; absolute/./../runtime/ resolve as explicit."""
+    raw = os.environ.get(name)
+    raw = raw.strip() if raw is not None else ""
+    if not raw:
+        raw = default_subpath
+    if not raw:
+        return ""
+    if placeholders:
+        for k, v in placeholders.items():
+            raw = raw.replace(k, v)
+    p = Path(raw).expanduser()
+    if p.is_absolute():
+        return str(p.resolve())
+    if raw.startswith(("./", "../", "runtime/")):
+        return str((ROOT / p).resolve())
+    under_models = (model_root / p).resolve()
+    under_root = (ROOT / p).resolve()
+    if under_models.exists() or not under_root.exists():
+        return str(under_models)
+    return str(under_root)
 
 
 def parse_int(name: str, raw: str | int, minimum: int = 0) -> int:
@@ -132,18 +160,24 @@ def main() -> None:
     model_root = Path(resolve_path("MODEL_ROOT", "../models"))
     server_build = str(profile.get("server_build", "build/llama-cpp/sm75-q8-persist"))
     server_bin = resolve_path("SERVER_BIN", str(Path(server_build) / "bin" / "llama-server"))
-    target_model = resolve_path(
+    target_model = resolve_model_path(
         "TARGET_MODEL",
-        str(model_root / str(profile["target_model_subpath"])),
+        str(profile.get("target_model_subpath", "")),
+        model_root,
     )
-    vision_model = resolve_path(
+    vision_model = resolve_model_path(
         "VISION_MODEL",
-        str(model_root / str(profile["vision_model_subpath"])),
+        str(profile.get("vision_model_subpath", "")),
+        model_root,
     )
     draft_quant = os.environ.get("DRAFT_QUANT") or str(profile.get("draft_quant", "Q8_0"))
     draft_subpath_tmpl = os.environ.get("DRAFT_MODEL_SUBPATH") or str(profile.get("draft_model_subpath", ""))
-    draft_subpath = draft_subpath_tmpl.replace("{DRAFT_QUANT}", draft_quant)
-    draft_model = resolve_path("DRAFT_MODEL", str(model_root / draft_subpath)) if draft_subpath else resolve_path("DRAFT_MODEL", "")
+    draft_model = resolve_model_path(
+        "DRAFT_MODEL",
+        draft_subpath_tmpl,
+        model_root,
+        placeholders={"{DRAFT_QUANT}": draft_quant},
+    )
 
     default_gpus = (route_meta or {}).get("default_gpu_devices", "2,3")
     gpu_raw = (os.environ.get("GPU_DEVICES") or default_gpus).strip()
@@ -387,6 +421,19 @@ def main() -> None:
         for p in req_paths:
             if not p or not Path(p).exists():
                 raise SystemExit("Missing runtime input: " + str(p))
+        if gguf_preflight is not None:
+            try:
+                advisories = gguf_preflight.validate_gguf_inputs(
+                    target_path=Path(target_model),
+                    expected_arch=profile.get("expected_arch"),
+                    vision_path=Path(vision_model) if vision_mode != "off" else None,
+                    draft_path=Path(draft_model) if draft_enabled else None,
+                    spec_type=spec_type if draft_enabled else None,
+                )
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from None
+            for note in advisories:
+                print(f"[local-llm-airified] note: {note}", file=sys.stderr)
 
     print(json.dumps(cfg, indent=2))
 

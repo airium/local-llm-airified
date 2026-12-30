@@ -9,14 +9,14 @@
 
 set -euo pipefail
 
-# Parse wrapper flags before sourcing configs so CLI flags always win.
+# Parse strictly core model-free wrapper flags before sourcing configs so CLI flags always win.
+# Tuning and model selection (MAX_CONTEXT, VRAM_RESERVE_MIB, TARGET_MODEL, PACK_DIR, etc.)
+# use config.env (or CONFIG_FILE) and identically named environment variables.
 cli_vision=""
 cli_profile=""
 cli_gpu=""
 cli_port=""
 cli_host=""
-cli_max_context=""
-cli_vram_reserve=""
 passthrough=()
 while (($#)); do
   case "$1" in
@@ -40,56 +40,55 @@ while (($#)); do
       [[ $# -ge 2 && "$2" != -* ]] || { echo "serve.sh: --host needs a host address" >&2; exit 2; }
       cli_host=$2; shift 2 ;;
     --host=*) cli_host=${1#--host=}; shift ;;
-    --max-context)
-      [[ $# -ge 2 && "$2" != -* ]] || { echo "serve.sh: --max-context needs a token count" >&2; exit 2; }
-      cli_max_context=$2; shift 2 ;;
-    --max-context=*) cli_max_context=${1#--max-context=}; shift ;;
-    --vram-reserve-mib)
-      [[ $# -ge 2 && "$2" != -* ]] || { echo "serve.sh: --vram-reserve-mib needs auto or an integer >= 100" >&2; exit 2; }
-      cli_vram_reserve=$2; shift 2 ;;
-    --vram-reserve-mib=*) cli_vram_reserve=${1#--vram-reserve-mib=}; shift ;;
     *) passthrough+=("$1"); shift ;;
   esac
 done
 set -- ${passthrough[@]+"${passthrough[@]}"}
 
-if [[ -n "${CONFIG_FILE:-}" ]]; then
-  # Explicit CONFIG_FILE mode: load only that file (isolated experiments / tests).
-  set -a
-  [[ ! -f "$CONFIG_FILE" ]] || source "$CONFIG_FILE"
-  set +a
-else
-  # Per-route config mode: load optional routes/<route>/config.env while preserving
-  # explicit caller environment overrides.
-  _caller_keys=(
-    PROFILE GPU_DEVICES HOST PORT SERVED_NAME MAX_CONTEXT
-    VRAM_RESERVE_MIB GPU_PREFLIGHT GPU_BUSY_ABORT_MIB
-    VISION_MODE VISION_CUDA_DEVICE VISION_MAX_TOKENS VISION_THREADS VISION_BIN VISION_LIBRARY_PATH VISION_VRAM_RESERVE_MIB
-    RUNTIME_DIR CPU_NUMA_POLICY
-    MODEL_ROOT TARGET_MODEL PLE_GGUF MMPROJ PACK_DIR DRAFT_PACK MTP_DIR
-    PERSISTENT_CACHE_DIR PERSISTENT_CACHE_GIB PERSISTENT_CACHE_MIN_TOKENS
-    PYTHON_BIN CUDA_TOOLKIT SERVER_BIN ENGINE_LIBRARY_PATH STRATA_SOURCE_DIR UPSTREAM_MANIFEST
-    STRATA_HOST_CORE STRATA_POOL_CORES REPLICA_HOST_CORES
-  )
-  declare -A _caller_env=()
-  for _k in "${_caller_keys[@]}"; do
-    if [[ -n "${!_k+x}" ]]; then
-      _caller_env["$_k"]="${!_k}"
-    fi
-  done
-
-  if [[ -f "${ROUTE_DIR}/config.env" ]]; then
-    set -a
-    source "${ROUTE_DIR}/config.env"
-    set +a
+# Capture explicit caller environment overrides before sourcing any config file
+# so precedence is always: profile defaults -> config file -> caller env -> core CLI flags.
+_caller_keys=(
+  PROFILE GPU_DEVICES HOST PORT SERVED_NAME MAX_CONTEXT
+  VRAM_RESERVE_MIB GPU_PREFLIGHT GPU_BUSY_ABORT_MIB
+  VISION_MODE VISION_CUDA_DEVICE VISION_MAX_TOKENS VISION_THREADS VISION_BIN VISION_LIBRARY_PATH VISION_VRAM_RESERVE_MIB
+  RUNTIME_DIR CPU_NUMA_POLICY
+  MODEL_ROOT TARGET_MODEL PLE_GGUF MMPROJ PACK_DIR DRAFT_PACK MTP_DIR
+  PERSISTENT_CACHE_DIR PERSISTENT_CACHE_GIB PERSISTENT_CACHE_MIN_TOKENS
+  PYTHON_BIN CUDA_TOOLKIT SERVER_BIN ENGINE_LIBRARY_PATH STRATA_SOURCE_DIR UPSTREAM_MANIFEST
+  REPLICA_HOST_CORES
+)
+declare -A _caller_env=()
+for _k in "${_caller_keys[@]}"; do
+  if [[ -n "${!_k+x}" ]]; then
+    _caller_env["$_k"]="${!_k}"
   fi
+done
+while IFS= read -r _k; do
+  [[ -n "$_k" ]] && _caller_env["$_k"]="${!_k}"
+done < <(compgen -e STRATA_ || true)
 
-  # Re-apply explicit caller environment overrides.
-  for _k in "${!_caller_env[@]}"; do
-    printf -v "$_k" '%s' "${_caller_env[$_k]}"
-    export "$_k"
-  done
+_cfg_path=""
+if [[ -n "${CONFIG_FILE:-}" ]]; then
+  if [[ -f "$CONFIG_FILE" ]]; then
+    _cfg_path="$CONFIG_FILE"
+  elif [[ "$CONFIG_FILE" != */* && -f "${ROUTE_DIR}/${CONFIG_FILE}" ]]; then
+    _cfg_path="${ROUTE_DIR}/${CONFIG_FILE}"
+  fi
+elif [[ -f "${ROUTE_DIR}/config.env" ]]; then
+  _cfg_path="${ROUTE_DIR}/config.env"
 fi
+
+if [[ -n "$_cfg_path" ]]; then
+  set -a
+  source "$_cfg_path"
+  set +a
+fi
+
+# Re-apply explicit caller environment overrides.
+for _k in "${!_caller_env[@]}"; do
+  printf -v "$_k" '%s' "${_caller_env[$_k]}"
+  export "$_k"
+done
 
 # CLI flags always override config files and environment variables.
 [[ -z "$cli_vision" ]] || VISION_MODE=$cli_vision
@@ -97,8 +96,6 @@ fi
 [[ -z "$cli_gpu" ]] || GPU_DEVICES=$cli_gpu
 [[ -z "$cli_port" ]] || PORT=$cli_port
 [[ -z "$cli_host" ]] || HOST=$cli_host
-[[ -z "$cli_max_context" ]] || MAX_CONTEXT=$cli_max_context
-[[ -z "$cli_vram_reserve" ]] || VRAM_RESERVE_MIB=$cli_vram_reserve
 
 case "${VISION_MODE:-}" in
   ""|off|cpu|gpu) ;;

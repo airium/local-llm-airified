@@ -74,6 +74,12 @@ bash launcher.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp
 | `tp-q8kv-262144-q4draft-sharedhead-gpuvision-u512` | 使用 `Q4_K_M` 共享头 DFlash2-3 的 TP2 回退档。 |
 | `layer-q8kv-262144-q8draft-gpuvision` | 非 NVLink 按层切分（`35,31`）历史回退档。 |
 
+### 模型与量化切换
+
+可在 `config.env`、Git 忽略的同级 `CONFIG_FILE=config.<variant>.env` 或调用方环境变量中覆盖 `TARGET_MODEL`、`VISION_MODEL` 或 `DRAFT_MODEL`（裸相对路径自动在 `MODEL_ROOT` 下解析；SSD 前缀缓存已按模型标识做哈希隔离）。[`config.env.example`](config.env.example) 已内置以下已验证注释块：
+- **Unsloth `Qwen3.8-27B-Q8_0`**（`27.1 GiB`）：配合 `DRAFT_QUANT=Q4_K_M` + `UBATCH=512` 通过完整 256K 验证（单卡 `CUDA1` 草稿剩余约 `1,058 / 866 MiB`）。
+- **Unsloth `Qwen3.8-27B-UD-Q8_K_XL`**（`29.3 GiB`，含 53 个 `BF16` 张量）：经 SM75 FP32 兼容回退验证，可在 `MAX_CONTEXT=196608` + `DRAFT_QUANT=Q4_K_M` + `UBATCH=512` 或 `262144` + `DRAFT_ENABLED=0` 下稳定运行。
+
 ### 可选偏代码调优
 
 如需将 32K 代码解码提升约 **+11%**（代价为预填充略降、文本解码约降 20%），在 `config.env` 中同时修改以下四项：

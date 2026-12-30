@@ -34,12 +34,10 @@ def build_serve_command(
     gpu: str | None = None,
     port: str | None = None,
     host: str | None = None,
-    max_context: str | None = None,
-    vram_reserve_mib: str | None = None,
     print_config: bool = False,
     extra_args: list[str] | None = None,
 ) -> list[str]:
-    """Build the bash command invoking a route's serve.sh with explicit flags."""
+    """Build the bash command invoking a route's serve.sh with explicit core flags."""
     cmd = ["bash", route["serve_sh"]]
     if profile:
         cmd.extend(["--profile", profile])
@@ -51,10 +49,6 @@ def build_serve_command(
         cmd.extend(["--port", str(port)])
     if host:
         cmd.extend(["--host", host])
-    if max_context:
-        cmd.extend(["--max-context", str(max_context)])
-    if vram_reserve_mib and route.get("engine", "strata") == "strata":
-        cmd.extend(["--vram-reserve-mib", str(vram_reserve_mib)])
     if print_config:
         cmd.append("--print-config")
     if extra_args:
@@ -451,8 +445,6 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     parser.add_argument("--gpu", help="Override GPU_DEVICES (comma-separated physical GPU indices).")
     parser.add_argument("--port", help="Override HTTP listen port.")
     parser.add_argument("--host", help="Override HTTP listen address.")
-    parser.add_argument("--max-context", help="Override MAX_CONTEXT token limit.")
-    parser.add_argument("--vram-reserve-mib", help="Override VRAM_RESERVE_MIB (Strata routes; auto or integer >= 100).")
     parser.add_argument("--print-config", action="store_true", help="Print resolved launch JSON without starting.")
     parser.add_argument("--build", action="store_true", help="Build engine(s) via build.sh (pass --route/--engine/etc.).")
     parser.add_argument("--build-vision", action="store_true", help="Build the shared Strata vision reader (build-vision.sh).")
@@ -507,8 +499,6 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
             args.gpu,
             args.port,
             args.host,
-            args.max_context,
-            args.vram_reserve_mib,
             args.print_config,
             extra,
         ]
@@ -526,8 +516,6 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
             gpu=args.gpu,
             port=args.port,
             host=args.host,
-            max_context=args.max_context,
-            vram_reserve_mib=args.vram_reserve_mib,
             print_config=args.print_config,
             extra_args=extra,
         )

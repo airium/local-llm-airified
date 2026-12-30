@@ -142,7 +142,7 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
                 CPU_NUMA_POLICY="off",
                 GPU_PREFLIGHT="off",
             )
-            # Qwen4 (q4_lite) allows up to 1,048,576 (1M)
+            # Qwen4 (q4_lite) allows up to 1,048,576 (1M) via MAX_CONTEXT & VRAM_RESERVE_MIB env vars
             for ctx in ("32768", "327680", "393216", "524288", "1048576"):
                 res = subprocess.run(
                     [
@@ -150,13 +150,9 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
                         str(ROOT / "launcher.sh"),
                         "--route",
                         "qwen4-35b-sm75-2gpu-tp2-strata",
-                        "--max-context",
-                        ctx,
-                        "--vram-reserve-mib",
-                        "300",
                         "--print-config",
                     ],
-                    env=env,
+                    env={**env, "MAX_CONTEXT": ctx, "VRAM_RESERVE_MIB": "300"},
                     capture_output=True,
                     text=True,
                 )
@@ -174,11 +170,9 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
                         str(ROOT / "launcher.sh"),
                         "--route",
                         "qwen4-35b-sm75-2gpu-tp2-strata",
-                        "--max-context",
-                        bad_ctx,
                         "--print-config",
                     ],
-                    env=env,
+                    env={**env, "MAX_CONTEXT": bad_ctx},
                     capture_output=True,
                     text=True,
                 )
@@ -192,11 +186,9 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
                     str(ROOT / "launcher.sh"),
                     "--route",
                     "qwen3.8fn-sm75-2gpu-tp2-strata",
-                    "--max-context",
-                    "131072",
                     "--print-config",
                 ],
-                env=env,
+                env={**env, "MAX_CONTEXT": "131072"},
                 capture_output=True,
                 text=True,
             )
@@ -211,11 +203,9 @@ class MaxContextAndPreflightIntegrationTests(unittest.TestCase):
                     str(ROOT / "launcher.sh"),
                     "--route",
                     "qwen3.8fn-sm75-2gpu-tp2-strata",
-                    "--max-context",
-                    "524288",
                     "--print-config",
                 ],
-                env=env,
+                env={**env, "MAX_CONTEXT": "524288"},
                 capture_output=True,
                 text=True,
             )

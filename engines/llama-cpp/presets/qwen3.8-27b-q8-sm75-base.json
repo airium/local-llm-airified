@@ -1,5 +1,6 @@
 {
   "engine": "llama-cpp",
+  "expected_arch": "qwen35",
   "context": 262144,
   "max_context": 262144,
   "batch": 2048,

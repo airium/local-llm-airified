@@ -74,6 +74,15 @@ bash launcher.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp
 | `tp-q8kv-262144-q4draft-sharedhead-gpuvision-u512` | TP2 fallback using `Q4_K_M` shared-head DFlash2-3. |
 | `layer-q8kv-262144-q8draft-gpuvision` | Non-NVLink layer-split (`35,31`) historical fallback. |
 
+### Model switching & alternate quants
+
+Override `TARGET_MODEL`, `VISION_MODEL`, or `DRAFT_MODEL` in `config.env`, via a Git-ignored
+sibling `CONFIG_FILE=config.<variant>.env`, or via caller env vars (bare subpaths resolve under
+`MODEL_ROOT`; the SSD prefix cache content-hashes model identity automatically). Validated
+commented blocks are included in [`config.env.example`](config.env.example), including:
+- **Unsloth `Qwen3.8-27B-Q8_0`** (`27.1 GiB`): passes full 256K with `DRAFT_QUANT=Q4_K_M` + `UBATCH=512` (single-GPU `CUDA1` draft fits with `~1,058 / 866 MiB` free).
+- **Unsloth `Qwen3.8-27B-UD-Q8_K_XL`** (`29.3 GiB`, 53 `BF16` tensors): compatibility-verified via SM75 FP32 fallback at `MAX_CONTEXT=196608` + `DRAFT_QUANT=Q4_K_M` + `UBATCH=512`, or full `262144` with `DRAFT_ENABLED=0`.
+
 ### Optional code-focused tuning
 
 For approx. **+11% 32K code decode** (at the cost of slower prefill and ~20% slower prose decode), override all four values in `config.env`:

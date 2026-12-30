@@ -75,7 +75,7 @@ costs more than the split head saves.
 
 Qwen4-35B-A3B natively supports up to `1,048,576` tokens (`qwen4exp.context_length`), while this
 route keeps **`262,144` (256K)** as the default. Override via `MAX_CONTEXT` in `config.env` or
-`--max-context <N>` on the CLI. Measured INT8 KV turning points on 2× 2080 Ti 22 GiB (`--tp 2`):
+`MAX_CONTEXT=<N>` in `config.env` or caller environment. Measured INT8 KV turning points on 2× 2080 Ti 22 GiB (`--tp 2`):
 
 | `MAX_CONTEXT` | Reserve | Expert Slots (GPU 0 + GPU 1) | 100% Resident / Zero-Doorbell? | Notes |
 | --- | ---: | --- | :---: | --- |

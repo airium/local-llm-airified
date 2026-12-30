@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -102,7 +103,7 @@ class LlamaCppRouteTests(unittest.TestCase):
             self.assertEqual(cfg["environment"]["GGML_CUDA_SM75_Q8_FUSION"], "1")
             self.assertEqual(cfg["environment"]["LLAMA_DFLASH_MODE_RESERVE"], "1")
 
-            # Vision off & CPU modes + MAX_CONTEXT override
+            # Vision off & CPU modes + MAX_CONTEXT env override
             r_off = subprocess.run(
                 [
                     "bash",
@@ -111,15 +112,13 @@ class LlamaCppRouteTests(unittest.TestCase):
                     ROUTE_ID,
                     "--vision",
                     "off",
-                    "--max-context",
-                    "131072",
                     "--gpu",
                     "0,1",
                     "--port",
                     "3855",
                     "--print-config",
                 ],
-                env=env,
+                env={**env, "MAX_CONTEXT": "131072"},
                 capture_output=True,
                 text=True,
             )
@@ -142,8 +141,8 @@ class LlamaCppRouteTests(unittest.TestCase):
             # Reject MAX_CONTEXT above Qwen3.8-27B's 262144 limit or below 4096
             for bad in ("2048", "524288", "invalid"):
                 r_bad = subprocess.run(
-                    ["bash", str(ROOT / "launcher.sh"), "--route", ROUTE_ID, "--max-context", bad, "--print-config"],
-                    env=env,
+                    ["bash", str(ROOT / "launcher.sh"), "--route", ROUTE_ID, "--print-config"],
+                    env={**env, "MAX_CONTEXT": bad},
                     capture_output=True,
                     text=True,
                 )
@@ -245,7 +244,7 @@ class LlamaCppRouteTests(unittest.TestCase):
             self.assertNotIn("--cache-dir", cmd)
             self.assertEqual(cmd[cmd.index("--cache-ram") + 1], "8192")
             self.assertEqual(cfg["environment"]["LLAMA_DFLASH_SWA_PREFILL_SKIP"], "1")
-            self.assertEqual(cfg["environment"]["GGML_CUDA_SM75_MMVQ_MAX_N"], "4")
+            self.assertEqual(cfg["environment"]["GGML_CUDA_SM75_MMVQ_MAX_N"], "auto")
             self.assertEqual(cfg["environment"]["GGML_CUDA_SM75_FA_D128_OPT"], "1")
             self.assertEqual(cfg["environment"]["GGML_CUDA_SM75_FA_Q8_D128"], "1")
             self.assertEqual(cfg["environment"]["GGML_CUDA_SM75_FA_Q8_D128_MAX_Q"], "64")
@@ -254,9 +253,9 @@ class LlamaCppRouteTests(unittest.TestCase):
             r_512k = subprocess.run(
                 [
                     "bash", str(ROOT / "launcher.sh"), "--route", MUSE_ROUTE_ID,
-                    "--max-context", "524288", "--vision", "cpu", "--print-config",
+                    "--vision", "cpu", "--print-config",
                 ],
-                env={**env, "PARALLEL": "2"},
+                env={**env, "MAX_CONTEXT": "524288", "PARALLEL": "2"},
                 capture_output=True,
                 text=True,
             )
@@ -283,8 +282,8 @@ class LlamaCppRouteTests(unittest.TestCase):
             self.assertEqual(c_layer["command"][c_layer["command"].index("--mmproj-device") + 1], "CUDA0")
 
             r_over = subprocess.run(
-                ["bash", str(ROOT / "launcher.sh"), "--route", MUSE_ROUTE_ID, "--max-context", "2097152", "--print-config"],
-                env=env,
+                ["bash", str(ROOT / "launcher.sh"), "--route", MUSE_ROUTE_ID, "--print-config"],
+                env={**env, "MAX_CONTEXT": "2097152"},
                 capture_output=True,
                 text=True,
             )
@@ -331,6 +330,112 @@ class LlamaCppRouteTests(unittest.TestCase):
             self.assertEqual(r_exec.returncode, 0, r_exec.stderr)
             self.assertTrue(missing_cache.is_dir())
             self.assertIn(str(missing_cache), r_exec.stdout)
+
+    def test_model_root_resolution_config_file_precedence_and_gguf_preflight(self):
+        def write_synth_gguf(path: Path, arch: str, tensor_types: list[int], split_count: int = 0) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            kvs: list[tuple[str, int, bytes]] = [
+                ("general.architecture", 8, struct.pack("<Q", len(arch)) + arch.encode()),
+            ]
+            if split_count > 0:
+                kvs.append(("split.count", 4, struct.pack("<I", split_count)))
+            buf = bytearray(b"GGUF")
+            buf.extend(struct.pack("<IQQ", 3, len(tensor_types), len(kvs)))
+            for k, vt, payload in kvs:
+                kb = k.encode()
+                buf.extend(struct.pack("<Q", len(kb)) + kb + struct.pack("<I", vt) + payload)
+            for idx, tt in enumerate(tensor_types):
+                tb = f"t.{idx}.weight".encode()
+                buf.extend(struct.pack("<Q", len(tb)) + tb + struct.pack("<I", 1) + struct.pack("<Q", 32) + struct.pack("<IQ", tt, 0))
+            path.write_bytes(bytes(buf))
+
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            models_dir = tmp / "models"
+            fake_server = tmp / "llama-server"
+            fake_server.write_text("", encoding="utf-8")
+
+            tgt_ok = models_dir / "vendorA/Muse-Q6_K.gguf"
+            vis_bf16 = models_dir / "vendorA/mmproj-BF16.gguf"
+            dft_nvfp4 = models_dir / "vendorA/dflash-NVFP4.gguf"
+            tgt_wrong = models_dir / "vendorA/WrongArch.gguf"
+            tgt_split = models_dir / "vendorA/Split-00001-of-00002.gguf"
+
+            write_synth_gguf(tgt_ok, "muse-glimmer", [14, 8])   # Q6_K + Q8_0
+            write_synth_gguf(vis_bf16, "clip", [30])            # BF16
+            write_synth_gguf(dft_nvfp4, "dflash", [40])         # NVFP4
+            write_synth_gguf(tgt_wrong, "qwen35", [8])          # Wrong arch for Muse route
+            write_synth_gguf(tgt_split, "muse-glimmer", [8], split_count=2)
+
+            # 1. Bare subpaths resolve under MODEL_ROOT, DRAFT_ENABLED=0 omits draft, BF16/NVFP4 emit non-fatal advisories
+            env = self._clean_env()
+            env.update(
+                ROUTE_DIR=str(ROOT / "routes" / MUSE_ROUTE_ID),
+                RUNTIME_DIR=str(tmp / "rt"),
+                GPU_PREFLIGHT="off",
+                SERVER_BIN=str(fake_server),
+                MODEL_ROOT=str(models_dir),
+                TARGET_MODEL="vendorA/Muse-Q6_K.gguf",
+                VISION_MODEL="vendorA/mmproj-BF16.gguf",
+                DRAFT_MODEL="vendorA/dflash-NVFP4.gguf",
+            )
+            r_ok = subprocess.run(
+                [sys.executable, str(ROOT / "engines/llama-cpp/render_config.py"), "--check"],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+            cfg = json.loads(r_ok.stdout)
+            self.assertEqual(cfg["command"][cfg["command"].index("--model") + 1], str(tgt_ok.resolve()))
+            self.assertEqual(cfg["command"][cfg["command"].index("--mmproj") + 1], str(vis_bf16.resolve()))
+            self.assertEqual(cfg["command"][cfg["command"].index("--spec-draft-model") + 1], str(dft_nvfp4.resolve()))
+            self.assertIn("BF16", r_ok.stderr)
+            self.assertIn("NVFP4", r_ok.stderr)
+
+            # 2. Wrong architecture aborts --check cleanly
+            r_wrong = subprocess.run(
+                [sys.executable, str(ROOT / "engines/llama-cpp/render_config.py"), "--check"],
+                env={**env, "TARGET_MODEL": "vendorA/WrongArch.gguf"}, capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_wrong.returncode, 0)
+            self.assertIn("architecture mismatch", r_wrong.stderr)
+
+            # 3. Missing split shard aborts --check cleanly
+            r_split = subprocess.run(
+                [sys.executable, str(ROOT / "engines/llama-cpp/render_config.py"), "--check"],
+                env={**env, "TARGET_MODEL": "vendorA/Split-00001-of-00002.gguf"}, capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_split.returncode, 0)
+            self.assertIn("Missing GGUF shard", r_split.stderr)
+
+            # 4. CONFIG_FILE preserves explicit caller env vars
+            cfg_file = tmp / "config.alt.env"
+            cfg_file.write_text(
+                "PORT=3911\n"
+                "MAX_CONTEXT=393216\n"
+                "TARGET_MODEL=vendorA/Muse-Q6_K.gguf\n",
+                encoding="utf-8",
+            )
+            r_cf = subprocess.run(
+                ["bash", str(ROOT / "launcher.sh"), "--route", MUSE_ROUTE_ID, "--print-config"],
+                env={
+                    **self._clean_env(),
+                    "PYTHON_BIN": sys.executable,
+                    "RUNTIME_DIR": str(tmp / "rt2"),
+                    "GPU_PREFLIGHT": "off",
+                    "MODEL_ROOT": str(models_dir),
+                    "CONFIG_FILE": str(cfg_file),
+                    "MAX_CONTEXT": "524288",
+                    "DRAFT_ENABLED": "0",
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_cf.returncode, 0, r_cf.stderr)
+            c_cf = json.loads(r_cf.stdout)
+            self.assertEqual(c_cf["port"], 3911)
+            self.assertEqual(c_cf["context"], 524288)
+            self.assertEqual(c_cf["command"][c_cf["command"].index("--model") + 1], str(tgt_ok.resolve()))
+            self.assertNotIn("--spec-draft-model", c_cf["command"])
 
 
 class LlamaCppBuildRelocationTests(unittest.TestCase):
