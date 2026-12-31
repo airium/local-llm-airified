@@ -93,6 +93,53 @@ class PrefixCache(unittest.TestCase):
             self.assertFalse(pending.exists());self.assertEqual(foreign.read_bytes(),b'keep')
             self.assertEqual(len(list(a.directory.glob('*.session'))),1)
 
+    def test_full_live_prefix_skips_disk_but_partial_can_restore(self):
+        with tempfile.TemporaryDirectory() as root:
+            cache = self.cache(root)
+            ids = list(range(12))
+            self.save(cache, Engine(), ids)
+            engine = Engine()
+            lookups = cache.stats['lookups']
+            cache.before(engine, ids, {})
+            cache.before(engine, ids[:-1], {})
+            self.assertEqual(cache.stats['lookups'], lookups)
+            self.assertFalse(engine.calls)
+            cache.live = ids[:6]
+            cache.before(engine, ids, {})
+            self.assertTrue(cache.current['restored'])
+            self.assertEqual(cache.current['candidate_tokens'], len(ids))
+
+    def test_bad_count_cannot_break_the_next_save(self):
+        with tempfile.TemporaryDirectory() as root:
+            cache = self.cache(root)
+            ids = list(range(12))
+            self.save(cache, Engine(), ids)
+            path = cache.directory / (module._token_key(ids) + '.json')
+            row = json.loads(path.read_text())
+            for count in (None, '13', True, -1, 1, 129):
+                with self.subTest(count=count):
+                    path.write_text(json.dumps(dict(row, tokens=count)))
+                    self.assertIsNone(cache._load(path))
+            del row['tokens']
+            path.write_text(json.dumps(row))
+            engine = Engine()
+            self.save(self.cache(root), engine, ids)
+            self.assertEqual([action for action, _ in engine.calls], ['save'])
+            self.assertEqual(cache._load(path)['tokens'], 13)
+
+    def test_mismatched_sidecar_cannot_delete_another_payload(self):
+        with tempfile.TemporaryDirectory() as root:
+            cache = self.cache(root)
+            original, other = list(range(12)), list(range(20, 32))
+            self.save(cache, Engine(), original)
+            path = cache.directory / (module._token_key(original) + '.json')
+            wrong = cache.directory / (module._token_key(other) + '.json')
+            wrong.write_bytes(path.read_bytes())
+            self.assertIsNone(cache._load(wrong))
+            self.save(cache, Engine(), other)
+            self.assertIsNotNone(cache._load(path))
+            self.assertIsNotNone(cache._load(wrong))
+
     def test_identical_committed_turn_does_not_rewrite_payload(self):
         with tempfile.TemporaryDirectory() as root:
             a=self.cache(root);engine=Engine();ids=list(range(12));self.save(a,engine,ids)

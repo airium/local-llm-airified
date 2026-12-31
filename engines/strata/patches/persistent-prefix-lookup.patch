@@ -1,0 +1,51 @@
+diff --git a/terminal/serve/persistent_prefix.py b/terminal/serve/persistent_prefix.py
+index a24720f35..1d9493c87 100644
+--- a/terminal/serve/persistent_prefix.py
++++ b/terminal/serve/persistent_prefix.py
+@@ -6,6 +6,7 @@ compatibility; token metadata is a selection hint, never permission for a KV hit
+ from array import array
+ import contextlib
+ import hashlib
++from itertools import chain
+ import json
+ import os
+ from pathlib import Path
+@@ -188,8 +189,16 @@ class PersistentPrefixCache:
+                 return None
+             if row.get('schema') != _SCHEMA or row.get('namespace') != self.namespace or not _LEAF.fullmatch(row.get('file', '')):
+                 return None
++            # A mismatched sidecar must never restore or unlink a different entry.
++            if path.stem != row['file'][:64]:
++                return None
++            count = row.get('tokens')
++            if type(count) is not int or not 0 < count <= self.max_context:
++                return None
++            if type(row.get('bytes')) is not int or row['bytes'] <= 0:
++                return None
+             ids = row.get('ids')
+-            if not isinstance(ids, list) or len(ids) > self.max_context or not all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x < 2**31 for x in ids):
++            if not isinstance(ids, list) or len(ids) > count or not all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x < 2**31 for x in ids):
+                 return None
+             file = self.directory / row['file']
+             if not file.is_file() or file.is_symlink() or file.stat().st_size != row.get('bytes'):
+@@ -205,6 +214,9 @@ class PersistentPrefixCache:
+         self.current = {'restored': False, 'candidate_tokens': 0, 'restore_ms': 0, 'saved': False, 'save_ms': 0}
+         if not self.eligible(sampling, embeddings) or len(ids) < self.minimum:
+             return
++        # Even a perfect disk match cannot improve on the full live prefix.
++        if len(self.live) >= len(ids) and self.live[:len(ids)] == ids:
++            return
+         self.stats['lookups'] += 1
+         try:
+             with self.locked():
+@@ -212,8 +224,8 @@ class PersistentPrefixCache:
+                 best = None
+                 common = 0
+                 exact = self.directory / (_token_key(ids) + '.json')
+-                paths = [exact] + [p for p in self.directory.glob('*.json') if p != exact and p.name != 'owner.json']
+-                for path in paths:
++                others = (p for p in self.directory.glob('*.json') if p != exact and p.name != 'owner.json')
++                for path in chain((exact,), others):
+                     row = self._load(path)
+                     if row is None:
+                         continue

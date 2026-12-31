@@ -12,7 +12,8 @@
     "engines/strata/patches/automatic-persistent-prefix-cache.patch",
     "engines/strata/patches/multi-replica-numa-shared-arena.patch",
     "engines/strata/patches/cuda-kv-grow-vram-fit-guard.patch",
-    "engines/strata/patches/qwen4-35b-q4lite-and-sm75-q8.patch"
+    "engines/strata/patches/qwen4-35b-q4lite-and-sm75-q8.patch",
+    "engines/strata/patches/persistent-prefix-lookup.patch"
   ],
   "dependencies": [],
   "build": {
