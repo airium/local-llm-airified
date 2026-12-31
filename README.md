@@ -211,8 +211,8 @@ To switch checkpoints or quantizations cleanly without editing `config.env`:
   reporting GPU index, memory used, and offending PIDs. On Strata routes (`VRAM_RESERVE_MIB=auto`),
   dedicated idle GPUs (`≤64 MiB`, 0 procs) automatically pass `--vram-reserve-mib 256` to the engine
   while shared desktop GPUs keep `700 MiB`. Set `GPU_PREFLIGHT=off` to bypass.
-- **Lightweight GGUF preflight (`tools/gguf_preflight.py`):** Reads only GGUF headers (zero weight
-  I/O) before launch to catch wrong-architecture checkpoints, missing multi-shard splits, and
+- **Lightweight GGUF preflight (`tools/gguf_preflight.py`):** Checks llama.cpp GGUF headers
+  (not weight data) for wrong architectures, missing or misnumbered shards, and
   swapped target/mmproj/draft files, while emitting non-fatal SM75 advisories for non-native
   `BF16` / `NVFP4` tensors.
 - **Model-aware `MAX_CONTEXT` override:** Default stays `262144` (256K), validated defensively

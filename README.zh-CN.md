@@ -173,7 +173,7 @@ bash launcher.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp --gpu 2,3           
 ## 共享能力
 
 - **启动前 GPU 占用保护（`GPU_PREFLIGHT=auto`）：** 启动前通过 `nvidia-smi`（显存占用 + `pmon` 计算/图形进程）检查全部目标 GPU；若占用超过 `GPU_BUSY_ABORT_MIB`（默认 `1536 MiB`），在加载权重前中止并输出 GPU 编号与占用进程。在 Strata 路线上（`VRAM_RESERVE_MIB=auto`），独享空闲显卡（`≤64 MiB` 且 0 进程）自动向引擎传入 `--vram-reserve-mib 256`，轻度桌面占用保留 `700 MiB`。设 `GPU_PREFLIGHT=off` 可跳过。
-- **轻量 GGUF 头文件预检（`tools/gguf_preflight.py`）：** 启动前仅解析 GGUF 头部（零权重 I/O），提前拦截架构不匹配、多分片缺失与目标/视觉/草稿文件错配，并对 SM75 非原生 `BF16`/`NVFP4` 张量输出非致命提示。
+- **轻量 GGUF 头文件预检（`tools/gguf_preflight.py`）：** llama.cpp 启动前仅解析 GGUF 头部（不校验权重数据），提前拦截架构不匹配、分片缺失或编号错误与目标/视觉/草稿文件错配，并对 SM75 非原生 `BF16`/`NVFP4` 张量输出非致命提示。
 - **按模型校验的 `MAX_CONTEXT` 覆盖：** 默认保持 `262144`（256K），按模型原生上下文上限做防御性校验（Flash-Next 与 Qwen3.8-27B 最高 `262144`，Qwen4-35B-A3B 与 Muse Glimmer 1.5 30B 最高 `1048576`）。
 - **自动持久化前缀缓存：** Strata（`v2` 原生会话，默认 `../strata-kv-caches`）与 `llama.cpp`（去重 SSD 分块，默认 `../llama-cpp-kv-caches/prefix-v1` 或 `muse-glimmer-1.5`）均按模型/视觉/草稿标识隔离缓存，同一缓存目录下切换模型完全安全。
 - **统一视觉开关（`--vision off|cpu|gpu`）：** 在 Strata（`strata-vision`）与 `llama.cpp`（`--mmproj`）上均使用相同参数切换。

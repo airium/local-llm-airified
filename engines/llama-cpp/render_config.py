@@ -44,12 +44,14 @@ def resolve_model_path(name: str, default_subpath: str, model_root: Path, *, pla
         for k, v in placeholders.items():
             raw = raw.replace(k, v)
     p = Path(raw).expanduser()
+    # Keep the last path component: split GGUFs may be symlinks to
+    # unnumbered blob files. Both preflight and llama.cpp need the shard name.
     if p.is_absolute():
-        return str(p.resolve())
+        return str(p)
+    under_root = (ROOT / p.parent).resolve() / p.name
     if raw.startswith(("./", "../", "runtime/")):
-        return str((ROOT / p).resolve())
-    under_models = (model_root / p).resolve()
-    under_root = (ROOT / p).resolve()
+        return str(under_root)
+    under_models = (model_root / p.parent).resolve() / p.name
     if under_models.exists() or not under_root.exists():
         return str(under_models)
     return str(under_root)
@@ -424,7 +426,7 @@ def main() -> None:
         if draft_enabled:
             req_paths.append(draft_model)
         for p in req_paths:
-            if not p or not Path(p).exists():
+            if not p or not Path(p).is_file():
                 raise SystemExit("Missing runtime input: " + str(p))
         if gguf_preflight is not None:
             try:
@@ -435,7 +437,7 @@ def main() -> None:
                     draft_path=Path(draft_model) if draft_enabled else None,
                     spec_type=spec_type if draft_enabled else None,
                 )
-            except ValueError as exc:
+            except (OSError, ValueError) as exc:
                 raise SystemExit(str(exc)) from None
             for note in advisories:
                 print(f"[local-llm-airified] note: {note}", file=sys.stderr)

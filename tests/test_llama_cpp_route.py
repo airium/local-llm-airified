@@ -17,6 +17,25 @@ BUILD_SCRIPT = ROOT / "engines/llama-cpp/build.sh"
 TARGETS = ("llama-server", "llama-fit-params", "llama-quantize", "llama-bench")
 
 
+def write_synth_gguf(path: Path, arch: str, tensor_types: list[int], split_count: int = 0, split_no: int = 0) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    kvs: list[tuple[str, int, bytes]] = [
+        ("general.architecture", 8, struct.pack("<Q", len(arch)) + arch.encode()),
+    ]
+    if split_count > 0:
+        kvs.append(("split.count", 2, struct.pack("<H", split_count)))
+        kvs.append(("split.no", 2, struct.pack("<H", split_no)))
+    buf = bytearray(b"GGUF")
+    buf.extend(struct.pack("<IQQ", 3, len(tensor_types), len(kvs)))
+    for k, vt, payload in kvs:
+        kb = k.encode()
+        buf.extend(struct.pack("<Q", len(kb)) + kb + struct.pack("<I", vt) + payload)
+    for idx, tt in enumerate(tensor_types):
+        tb = f"t.{idx}.weight".encode()
+        buf.extend(struct.pack("<Q", len(tb)) + tb + struct.pack("<I", 1) + struct.pack("<Q", 32) + struct.pack("<IQ", tt, 0))
+    path.write_bytes(bytes(buf))
+
+
 def _make_fake_nvidia_smi(directory: Path, *, gpu_csv: str, pmon_out: str, compute_csv: str = "") -> Path:
     script = directory / "nvidia-smi"
     script.write_text(
@@ -153,8 +172,10 @@ class LlamaCppRouteTests(unittest.TestCase):
             tmp = Path(temp)
             fake_bin = tmp / "bin"
             fake_bin.mkdir()
-            for name in ("llama-server", "target.gguf", "draft.gguf", "mmproj.gguf"):
-                (tmp / name).write_text("")
+            (tmp / "llama-server").touch()
+            write_synth_gguf(tmp / "target.gguf", "qwen35", [8])
+            write_synth_gguf(tmp / "draft.gguf", "dflash", [8])
+            write_synth_gguf(tmp / "mmproj.gguf", "clip", [1])
 
             env = self._clean_env()
             env.update(
@@ -309,8 +330,9 @@ class LlamaCppRouteTests(unittest.TestCase):
             fake_server = tmp / "fake-llama-server"
             fake_server.write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$@\"\n", encoding="utf-8")
             fake_server.chmod(fake_server.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-            for name in ("target.gguf", "draft.gguf", "mmproj.gguf"):
-                (tmp / name).write_text("", encoding="utf-8")
+            write_synth_gguf(tmp / "target.gguf", "muse-glimmer", [8])
+            write_synth_gguf(tmp / "draft.gguf", "dflash", [8])
+            write_synth_gguf(tmp / "mmproj.gguf", "clip", [1])
             missing_cache = tmp / "fresh-kv" / "nested"
             self.assertFalse(missing_cache.exists())
             launch_env = dict(env)
@@ -331,24 +353,48 @@ class LlamaCppRouteTests(unittest.TestCase):
             self.assertTrue(missing_cache.is_dir())
             self.assertIn(str(missing_cache), r_exec.stdout)
 
-    def test_model_root_resolution_config_file_precedence_and_gguf_preflight(self):
-        def write_synth_gguf(path: Path, arch: str, tensor_types: list[int], split_count: int = 0) -> None:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            kvs: list[tuple[str, int, bytes]] = [
-                ("general.architecture", 8, struct.pack("<Q", len(arch)) + arch.encode()),
-            ]
-            if split_count > 0:
-                kvs.append(("split.count", 4, struct.pack("<I", split_count)))
-            buf = bytearray(b"GGUF")
-            buf.extend(struct.pack("<IQQ", 3, len(tensor_types), len(kvs)))
-            for k, vt, payload in kvs:
-                kb = k.encode()
-                buf.extend(struct.pack("<Q", len(kb)) + kb + struct.pack("<I", vt) + payload)
-            for idx, tt in enumerate(tensor_types):
-                tb = f"t.{idx}.weight".encode()
-                buf.extend(struct.pack("<Q", len(tb)) + tb + struct.pack("<I", 1) + struct.pack("<Q", 32) + struct.pack("<IQ", tt, 0))
-            path.write_bytes(bytes(buf))
+    def test_preflight_rejects_truncated_and_malformed_fields(self):
+        from tools.gguf_preflight import inspect_gguf, validate_gguf_inputs
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "input.gguf"
+            header = struct.pack("<4sIQQ", b"GGUF", 3, 0, 1)
+            key = struct.pack("<Q", 1) + b"x"
+            strings = header + key + struct.pack("<IIQ", 9, 8, 2)
+            for data in (b"", b"GGUF", header + struct.pack("<Q", 2**64 - 1),
+                         header + key + struct.pack("<IIQ", 9, 4, 2**64 - 1),
+                         header + key + struct.pack("<IIQ", 9, 9, 1),
+                         strings + struct.pack("<Q", 0), strings + struct.pack("<QQ", 0, 3) + b"ab",
+                         struct.pack("<4sIQQ", b"GGUF", 4, 0, 0)):
+                path.write_bytes(data)
+                with self.subTest(data=data), self.assertRaises(ValueError):
+                    inspect_gguf(path)
+            path.write_bytes(strings + struct.pack("<QQ", 0, 3) + b"abc")
+            self.assertEqual(inspect_gguf(path)["meta"], {})
+            with self.assertRaisesRegex(ValueError, "general.architecture"):
+                validate_gguf_inputs(target_path=path)
 
+    def test_split_preflight_checks_all_roles_and_reports_later_quants(self):
+        from tools.gguf_preflight import validate_gguf_inputs
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = root / "target.gguf"
+            write_synth_gguf(target, "muse-glimmer", [8])
+            for role, arch in (("target", "muse-glimmer"), ("vision", "clip"), ("draft", "dflash")):
+                first = root / f"{role}-00001-of-00002.gguf"
+                second = root / f"{role}-00002-of-00002.gguf"
+                args = {"target_path": target, "spec_type": "draft-dflash2", f"{role}_path": first}
+                write_synth_gguf(first, arch, [8], 2)
+                with self.assertRaisesRegex(ValueError, "Missing GGUF shard"):
+                    validate_gguf_inputs(**args)
+                write_synth_gguf(second, arch, [30], 2, 0)
+                with self.assertRaisesRegex(ValueError, "Inconsistent"):
+                    validate_gguf_inputs(**args)
+                write_synth_gguf(second, arch, [30], 2, 1)
+                self.assertIn("BF16", validate_gguf_inputs(**args)[0])
+                with self.assertRaisesRegex(ValueError, "first GGUF shard"):
+                    validate_gguf_inputs(target_path=second)
+
+    def test_model_root_resolution_config_file_precedence_and_gguf_preflight(self):
         with tempfile.TemporaryDirectory() as temp:
             tmp = Path(temp)
             models_dir = tmp / "models"
@@ -406,6 +452,20 @@ class LlamaCppRouteTests(unittest.TestCase):
             )
             self.assertNotEqual(r_split.returncode, 0)
             self.assertIn("Missing GGUF shard", r_split.stderr)
+
+            # The numbered filenames may link to unnumbered model blobs.
+            blob = models_dir / "blob1"
+            tgt_split.rename(blob)
+            tgt_split.symlink_to(blob)
+            second = tgt_split.with_name("Split-00002-of-00002.gguf")
+            write_synth_gguf(models_dir / "blob2", "muse-glimmer", [8], 2, 1)
+            second.symlink_to(models_dir / "blob2")
+            r_links = subprocess.run(
+                [sys.executable, str(ROOT / "engines/llama-cpp/render_config.py"), "--check"],
+                env={**env, "TARGET_MODEL": "vendorA/Split-00001-of-00002.gguf"}, capture_output=True, text=True,
+            )
+            self.assertEqual(r_links.returncode, 0, r_links.stderr)
+            self.assertIn(str(tgt_split), json.loads(r_links.stdout)["command"])
 
             # 4. CONFIG_FILE preserves explicit caller env vars
             cfg_file = tmp / "config.alt.env"
