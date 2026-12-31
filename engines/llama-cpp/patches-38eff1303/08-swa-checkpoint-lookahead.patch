@@ -1,0 +1,29 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 5e05066b7..137af05c4 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -5104,6 +5104,10 @@ private:
+                     const int32_t margin = n_swa_dft + (int32_t) llama_n_ubatch(ctx_tgt) + 64;
+                     bool all_far = batch.view.size() > 0;
+                     for (int i = off; i < off + batch.view.size() && all_far; ++i) {
++                        // The slot and its prompt end are fixed for this batch view.
++                        if (i > off && batch.tokens[i].id_slot == batch.tokens[i - 1].id_slot) {
++                            continue;
++                        }
+                         const auto * s = get_slot_by_id(batch.tokens[i].id_slot);
+                         if (!s || s->state != SLOT_STATE_PROCESSING_PROMPT || !s->task) {
+                             all_far = false;
+@@ -5123,9 +5127,10 @@ private:
+                             all_far = false;
+                             break;
+                         }
+-                        const auto & spans = s->task->params.message_spans;
+-                        for (int32_t p = cur_end; p <= cur_end + margin && p < total; ++p) {
+-                            if (spans.is_user_start(p)) {
++                        // The prompt-end check above puts the entire inclusive window inside the prompt.
++                        for (const auto & span : s->task->params.message_spans.spans) {
++                            if (span.role == COMMON_CHAT_ROLE_USER &&
++                                    span.pos >= (size_t) cur_end && span.pos <= (size_t) (cur_end + margin)) {
+                                 all_far = false;
+                                 break;
+                             }

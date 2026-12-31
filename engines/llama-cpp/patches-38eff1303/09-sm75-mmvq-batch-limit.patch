@@ -1,0 +1,13 @@
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index bbf4151bf..07a57fd4e 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -398,7 +398,7 @@ bool ggml_cuda_should_use_mmvq(enum ggml_type type, int cc, int64_t ne11) {
+                 default:
+                     return ne11 <= MMVQ_MAX_BATCH_SIZE;
+             }
+-            return ne11 <= (sm75_mmvq_mode >= 0 ? sm75_mmvq_mode : max_n);
++            return ne11 <= MMVQ_MAX_BATCH_SIZE && ne11 <= (sm75_mmvq_mode >= 0 ? sm75_mmvq_mode : max_n);
+         }
+     }
+     if (GGML_CUDA_CC_IS_NVIDIA(cc) && cc == GGML_CUDA_CC_ADA_LOVELACE) {
