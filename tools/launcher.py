@@ -140,7 +140,7 @@ def run_plain_menu(root: Path, routes: list[dict]) -> list[str] | None:
             continue
         route = routes[int(choice) - 1]
         eff = effective_route_defaults(root, route)
-        selected_profile = eff["PROFILE"]
+        selected_profile = None
         vision_override: str | None = None
         gpu_override: str | None = None
         port_override: str | None = None
@@ -154,7 +154,7 @@ def run_plain_menu(root: Path, routes: list[dict]) -> list[str] | None:
                 marks = []
                 if prof["name"] == route["default_profile"]:
                     marks.append("default")
-                if prof["name"] == selected_profile:
+                if prof["name"] == (selected_profile or eff["PROFILE"]):
                     marks.append("selected")
                 badge = f" [{' · '.join(marks)}]" if marks else ""
                 print(f"  {pidx}) {prof['name']}{badge}")
@@ -349,6 +349,7 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
                     cur = routes[route_idx]
                     eff = effective_route_defaults(root, cur)
                     names = [p["name"] for p in cur["profiles"]]
+                    profile_override = None
                     prof_idx = names.index(eff["PROFILE"]) if eff["PROFILE"] in names else 0
                     vision_override = None
                     gpu_override = None
@@ -399,8 +400,10 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
                     screen = "routes"
                 elif ch in (curses.KEY_UP, ord("k")):
                     prof_idx = (prof_idx - 1) % len(cur["profiles"])
+                    profile_override = cur["profiles"][prof_idx]["name"]
                 elif ch in (curses.KEY_DOWN, ord("j")):
                     prof_idx = (prof_idx + 1) % len(cur["profiles"])
+                    profile_override = cur["profiles"][prof_idx]["name"]
                 elif ch in (ord("v"), ord("V")):
                     ci = VISION_CYCLE.index(vision_override) if vision_override in VISION_CYCLE else 0
                     vision_override = VISION_CYCLE[(ci + 1) % len(VISION_CYCLE)]
@@ -411,7 +414,7 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
                 elif ch in (ord("p"), ord("P")):
                     cmd = build_serve_command(
                         cur,
-                        profile=sel_prof["name"],
+                        profile=profile_override,
                         vision=vision_override,
                         gpu=gpu_override,
                         port=port_override,
@@ -421,7 +424,7 @@ def run_curses_tui(root: Path, routes: list[dict]) -> list[str] | None:
                 elif ch in (10, 13, curses.KEY_ENTER, ord("s"), ord("S")):
                     result["cmd"] = build_serve_command(
                         cur,
-                        profile=sel_prof["name"],
+                        profile=profile_override,
                         vision=vision_override,
                         gpu=gpu_override,
                         port=port_override,

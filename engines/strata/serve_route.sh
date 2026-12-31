@@ -57,40 +57,9 @@ _caller_keys=(
   PYTHON_BIN CUDA_TOOLKIT SERVER_BIN ENGINE_LIBRARY_PATH STRATA_SOURCE_DIR UPSTREAM_MANIFEST
   REPLICA_HOST_CORES
 )
-declare -A _caller_env=()
-for _k in "${_caller_keys[@]}"; do
-  if [[ -n "${!_k+x}" ]]; then
-    _caller_env["$_k"]="${!_k}"
-  fi
-done
-while IFS= read -r _k; do
-  [[ -n "$_k" ]] && _caller_env["$_k"]="${!_k}"
-done < <(compgen -e STRATA_ || true)
+_caller_prefixes=(STRATA_)
+source "$ROOT/tools/source_route_config.sh"
 
-_cfg_path=""
-if [[ -n "${CONFIG_FILE:-}" ]]; then
-  if [[ -f "$CONFIG_FILE" ]]; then
-    _cfg_path="$CONFIG_FILE"
-  elif [[ "$CONFIG_FILE" != */* && -f "${ROUTE_DIR}/${CONFIG_FILE}" ]]; then
-    _cfg_path="${ROUTE_DIR}/${CONFIG_FILE}"
-  fi
-elif [[ -f "${ROUTE_DIR}/config.env" ]]; then
-  _cfg_path="${ROUTE_DIR}/config.env"
-fi
-
-if [[ -n "$_cfg_path" ]]; then
-  set -a
-  source "$_cfg_path"
-  set +a
-fi
-
-# Re-apply explicit caller environment overrides.
-for _k in "${!_caller_env[@]}"; do
-  printf -v "$_k" '%s' "${_caller_env[$_k]}"
-  export "$_k"
-done
-
-# CLI flags always override config files and environment variables.
 [[ -z "$cli_vision" ]] || VISION_MODE=$cli_vision
 [[ -z "$cli_profile" ]] || PROFILE=$cli_profile
 [[ -z "$cli_gpu" ]] || GPU_DEVICES=$cli_gpu

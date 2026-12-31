@@ -182,11 +182,11 @@ def main() -> None:
     default_gpus = (route_meta or {}).get("default_gpu_devices", "2,3")
     gpu_raw = (os.environ.get("GPU_DEVICES") or default_gpus).strip()
     try:
-        gpu_list = [int(x.strip()) for x in gpu_raw.split(",") if x.strip()]
+        gpu_list = [int(x.strip()) for x in gpu_raw.split(",")]
     except ValueError:
         raise SystemExit(f"GPU_DEVICES must be a comma-separated list of GPU indices (got {gpu_raw!r})") from None
-    if not gpu_list:
-        raise SystemExit("GPU_DEVICES must list at least one GPU index")
+    if any(g < 0 for g in gpu_list):
+        raise SystemExit("GPU_DEVICES must list non-negative GPU indices")
     if len(set(gpu_list)) != len(gpu_list):
         raise SystemExit(f"GPU_DEVICES cannot contain duplicate GPU indices (got {gpu_raw!r})")
 
@@ -366,6 +366,11 @@ def main() -> None:
     for k, v in os.environ.items():
         if k in ("GGML_META_ASYNC_BROADCAST", "GGML_META_LAZY_COMM", "LLAMA_DFLASH_MODE_RESERVE", "LLAMA_DFLASH_SWA_PREFILL_SKIP") or k.startswith("GGML_CUDA_SM75_"):
             env[k] = v
+
+    # The SM75 MMVQ kernel switch only instantiates batches up to 8.
+    mmvq = env.get("GGML_CUDA_SM75_MMVQ_MAX_N", "")
+    if mmvq not in ("", "auto") and not (len(mmvq) == 1 and "0" <= mmvq <= "8"):
+        raise SystemExit("GGML_CUDA_SM75_MMVQ_MAX_N must be auto, empty, or 0 through 8")
 
     preflight_mode = (os.environ.get("GPU_PREFLIGHT") or "auto").strip().lower() or "auto"
     busy_abort_mib = parse_int("GPU_BUSY_ABORT_MIB", os.environ.get("GPU_BUSY_ABORT_MIB") or "1536", minimum=64)

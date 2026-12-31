@@ -279,11 +279,11 @@ if replicas_raw != "auto" and (isinstance(replicas_raw, bool) or not isinstance(
 default_gpus = (route_meta or {}).get("default_gpu_devices", "2,3")
 gpu_raw = os.environ.get("GPU_DEVICES") or default_gpus
 try:
-    gpu_list = [int(x.strip()) for x in gpu_raw.split(",") if x.strip()]
+    gpu_list = [int(x.strip()) for x in gpu_raw.split(",")]
 except ValueError:
     raise SystemExit(f"GPU_DEVICES must be a comma-separated list of GPU indices (got {gpu_raw!r})") from None
-if not gpu_list:
-    raise SystemExit("GPU_DEVICES must list at least one GPU index")
+if any(g < 0 for g in gpu_list):
+    raise SystemExit("GPU_DEVICES must list non-negative GPU indices")
 if replicas_raw == "auto":
     if not has_tp:
         raise SystemExit("profile replicas='auto' requires tp (not layer_split)")
@@ -301,8 +301,8 @@ else:
             raise SystemExit(
                 f"profile requires {expected_gpus} GPU(s) (replicas={replicas}, tp={profile['tp']}), got GPU_DEVICES={gpu_raw!r}"
             )
-if replicas > 1 and len(set(gpu_list)) != len(gpu_list):
-    raise SystemExit(f"GPU_DEVICES cannot contain duplicate GPU indices for multi-replica mode (got {gpu_raw!r})")
+if len(set(gpu_list)) != len(gpu_list):
+    raise SystemExit(f"GPU_DEVICES cannot contain duplicate GPU indices (got {gpu_raw!r})")
 if profile.get("persistent_cache") and replicas > 1:
     raise SystemExit("profile persistent_cache is not supported with multi-replica data parallelism")
 if profile.get("persistent_cache"):

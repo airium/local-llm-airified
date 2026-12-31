@@ -168,7 +168,7 @@ bash launcher.sh --route qwen3.8-27b-sm75-2gpu-tp2-llamacpp --gpu 2,3           
   ```bash
   CONFIG_FILE=config.atomic.env bash launcher.sh --route muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp
   ```
-  裸文件名 `CONFIG_FILE` 自动在路线目录内解析，且调用方环境变量优先级始终高于 `CONFIG_FILE`。
+  `CONFIG_FILE` 裸文件名仅在路线目录内解析，文件不存在时停止启动。使用 `CONFIG_FILE=/dev/null` 可跳过本地配置。调用方环境变量仍优先。
 
 ## 共享能力
 

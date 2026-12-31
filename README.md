@@ -200,7 +200,8 @@ To switch checkpoints or quantizations cleanly without editing `config.env`:
   ```bash
   CONFIG_FILE=config.atomic.env bash launcher.sh --route muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp
   ```
-  Bare `CONFIG_FILE` names resolve inside the route directory, and caller env vars still win over `CONFIG_FILE`.
+  Bare `CONFIG_FILE` names resolve only inside the route directory. Missing files stop launch.
+  Use `CONFIG_FILE=/dev/null` to skip local config. Caller env vars still win.
 
 ## Shared Capabilities
 

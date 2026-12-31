@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 DEFAULT_ROUTE = "qwen3.8fn-sm75-2gpu-tp2-strata"
@@ -234,10 +235,17 @@ def resolve_route(root: Path, route_id: str | None = None) -> dict:
 
 
 def effective_route_defaults(root: Path, route: dict) -> dict[str, str]:
-    """Compute effective display defaults from this route's optional config.env."""
-    _ = root
-    route_env = read_env_file(Path(route["dir"]) / "config.env")
-    default_prof_data = route["profiles"][0]["data"]
+    """Preview simple assignments without executing shell config during discovery."""
+    config = os.environ.get("CONFIG_FILE") or "config.env"
+    base = root if "/" in config else Path(route["dir"])
+    route_env = read_env_file(base / config)
+    for key in ("PROFILE", "GPU_DEVICES", "HOST", "PORT", "VISION_MODE", "VISION_DEVICE",
+                "SERVED_NAME", "MAX_CONTEXT", "CONTEXT", "VRAM_RESERVE_MIB"):
+        if key in os.environ:
+            route_env[key] = os.environ[key]
+    profile = route_env.get("PROFILE") or route["default_profile"]
+    default_prof_data = next((p["data"] for p in route["profiles"] if p["name"] == profile),
+                             route["profiles"][0]["data"])
     if route.get("engine") == "llama-cpp":
         default_port = "3847"
         default_vision = str(default_prof_data.get("vision_mode", "gpu"))
@@ -256,7 +264,7 @@ def effective_route_defaults(root: Path, route: dict) -> dict[str, str]:
         ctx_val = route_env.get("MAX_CONTEXT") or str(default_prof_data.get("context", 262144))
         vram_res = route_env.get("VRAM_RESERVE_MIB") or "auto"
     return {
-        "PROFILE": route_env.get("PROFILE") or route["default_profile"],
+        "PROFILE": profile,
         "GPU_DEVICES": route_env.get("GPU_DEVICES") or route["default_gpu_devices"],
         "HOST": route_env.get("HOST") or "127.0.0.1",
         "PORT": route_env.get("PORT") or default_port,

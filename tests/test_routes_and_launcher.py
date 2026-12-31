@@ -719,6 +719,62 @@ class RouteRegistryAndLauncher(unittest.TestCase):
                     self.assertNotIn("--draft", c_m["args"])
                     self.assertNotIn("--mtp", c_m["args"])
 
+    def test_config_file_isolation_and_engine_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp)
+            for name in ("tools", "routes", "engines"):
+                shutil.copytree(ROOT / name, fake / name)
+            (fake / "config.variant.env").write_text("PORT=4999\n")
+            env = dict(self._clean_env(), CONFIG_FILE="config.variant.env", GPU_PREFLIGHT="off",
+                       PYTHON_BIN=sys.executable, LLAMA_DFLASH_SWA_PREFILL_SKIP="0",
+                       GGML_META_LAZY_COMM="0", STRATA_HC_NATIVE="0")
+            for route in ("qwen3.8fn-sm75-2gpu-tp2-strata", "muse-glimmer-1.5-30b-sm75-2gpu-tp2-llamacpp"):
+                directory = fake / "routes" / route
+                cmd = ["bash", str(directory / "serve.sh"), "--print-config"]
+                def run(**extra):
+                    return subprocess.run(cmd, cwd=fake, env={**env, **extra}, capture_output=True, text=True)
+
+                # A same-named file in the working directory must not mask a missing variant.
+                missing = run()
+                self.assertEqual(missing.returncode, 2, missing.stderr)
+                self.assertIn("CONFIG_FILE", missing.stderr)
+                (directory / "config.variant.env").write_text(
+                    "PORT=4000\nLLAMA_DFLASH_SWA_PREFILL_SKIP=1\nGGML_META_LAZY_COMM=1\nSTRATA_HC_NATIVE=1\n")
+                result = run()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                cfg = json.loads(result.stdout)
+                self.assertEqual(cfg["port"], 4000)
+                self.assertEqual(json.loads(run(CONFIG_FILE="./config.variant.env").stdout)["port"], 4999)
+                if route.endswith("llamacpp"):
+                    for cap in ("9", "32", "typo"):
+                        invalid = run(GGML_CUDA_SM75_MMVQ_MAX_N=cap)
+                        self.assertNotEqual(invalid.returncode, 0)
+                        self.assertIn("GGML_CUDA_SM75_MMVQ_MAX_N", invalid.stderr)
+                    self.assertEqual(run(GGML_CUDA_SM75_MMVQ_MAX_N="8").returncode, 0)
+                    self.assertEqual(cfg["environment"]["LLAMA_DFLASH_SWA_PREFILL_SKIP"], "0")
+                    self.assertEqual(cfg["environment"]["GGML_META_LAZY_COMM"], "0")
+                    cfg = json.loads(run(CONFIG_FILE="config.env.example", PARALLEL="2").stdout)
+                    self.assertIn("--kv-unified", cfg["command"])
+                    self.assertNotIn("--kv-unified", json.loads(run(PARALLEL="2", KV_UNIFIED="0").stdout)["command"])
+                else:
+                    self.assertEqual(cfg["env"]["STRATA_HC_NATIVE"], "0")
+                for bad in ("1,1", "-1,2", "0,,1"):
+                    with self.subTest(route=route, gpu=bad):
+                        failure = run(GPU_DEVICES=bad)
+                        self.assertNotEqual(failure.returncode, 0)
+                        self.assertIn("GPU_DEVICES", failure.stderr)
+
+    def test_plain_menu_does_not_turn_display_defaults_into_cli_overrides(self):
+        import contextlib, io
+        route = route_registry.discover_routes(ROOT)[1]
+        env = {"PROFILE": route["profiles"][1]["name"], "CONFIG_FILE": "/dev/null", "PORT": "4003"}
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch("builtins.input", side_effect=["1", "s"]):
+            defaults = route_registry.effective_route_defaults(ROOT, route)
+            self.assertEqual(defaults["PROFILE"], env["PROFILE"])
+            self.assertEqual(defaults["PORT"], "4003")
+            self.assertEqual(launcher.run_plain_menu(ROOT, [route]), ["bash", route["serve_sh"]])
+
     def test_plain_menu_selects_route_profile_and_overrides(self):
         import contextlib, io
         routes = route_registry.discover_routes(ROOT)

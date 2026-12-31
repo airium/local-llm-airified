@@ -60,37 +60,8 @@ _caller_keys=(
   PERSISTENT_CACHE KV_CACHE_DIR KV_CACHE_RAM_MIB KV_CACHE_MAX_MIB KV_CACHE_TARGET_MIB KV_CACHE_MIN_FREE_MIB KV_CACHE_MIN_TOKENS
   MODEL_ROOT TARGET_MODEL SERVER_BIN RUNTIME_DIR PYTHON_BIN NCCL_ROOT UPSTREAM_MANIFEST LLAMA_CPP_SOURCE_DIR
 )
-declare -A _caller_env=()
-for _k in "${_caller_keys[@]}"; do
-  if [[ -n "${!_k+x}" ]]; then
-    _caller_env["$_k"]="${!_k}"
-  fi
-done
-while IFS= read -r _k; do
-  [[ -n "$_k" ]] && _caller_env["$_k"]="${!_k}"
-done < <(compgen -e GGML_ LLAMA_ || true)
-
-_cfg_path=""
-if [[ -n "${CONFIG_FILE:-}" ]]; then
-  if [[ -f "$CONFIG_FILE" ]]; then
-    _cfg_path="$CONFIG_FILE"
-  elif [[ "$CONFIG_FILE" != */* && -f "${ROUTE_DIR}/${CONFIG_FILE}" ]]; then
-    _cfg_path="${ROUTE_DIR}/${CONFIG_FILE}"
-  fi
-elif [[ -f "${ROUTE_DIR}/config.env" ]]; then
-  _cfg_path="${ROUTE_DIR}/config.env"
-fi
-
-if [[ -n "$_cfg_path" ]]; then
-  set -a
-  source "$_cfg_path"
-  set +a
-fi
-
-for _k in "${!_caller_env[@]}"; do
-  printf -v "$_k" '%s' "${_caller_env[$_k]}"
-  export "$_k"
-done
+_caller_prefixes=(GGML_ LLAMA_)
+source "$ROOT/tools/source_route_config.sh"
 
 [[ -z "$cli_vision" ]] || VISION_MODE=$cli_vision
 [[ -z "$cli_profile" ]] || PROFILE=$cli_profile
